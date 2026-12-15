@@ -1,0 +1,128 @@
+hpke — third-party attribution
+==============================
+
+This file carries a CONDITION (§ "Go crypto/hpke" below, since 2026-10-31; header
+corrected 2026-12-04 — it read "provenance note", which CONVENTIONS.md reserves for
+records that carry none, so a header-based licence inventory missed it).
+
+Kept as a module-local NOTICE (same placement as the sibling `bip340`/
+`tlsresume`/`dtls`/`noise`/`falcon`/`slhdsa` modules, which are likewise
+self-contained crypto modules not folded into the root `NOTICE`).
+
+Provenance
+----------
+
+hpke — clean-room implementation from RFC 9180 ("Hybrid Public Key
+Encryption", IETF CFRG), covering: §4 (`LabeledExtract`/`LabeledExpand`,
+the ciphersuite `suite_id` construction), §4.1 (DHKEM `Encap`/`Decap`/
+`AuthEncap`/`AuthDecap`), §5.1 (`KeySchedule`), §5.2 (`Context.Seal`/
+`Open`, the nonce-derivation arithmetic), §5.3 (`Context.Export`), §6.1
+(the single-shot `SealBase`/`OpenBase` API), and §7.1/§7.1.1/§7.1.2/§7.1.3
+(the two DHKEM instantiations this module names — X25519 and P-256, both
+paired with HKDF-SHA256 — and `DeriveKeyPair`). RFC 9180 is a public,
+open IETF specification — not a copyrightable work (merger doctrine; see
+CONVENTIONS.md §5) — so no third-party-source NOTICE entry is strictly
+required for the spec citation alone. No reference implementation's
+source was ported or consulted as a design reference for this scaffolding
+pass — it worked from the RFC 9180 specification text and the public API
+of `std.crypto.dh.X25519`/`std.crypto.ecc.P256`/
+`std.crypto.kdf.hkdf.HkdfSha256`/`std.crypto.aead.aes_gcm`/
+`std.crypto.aead.chacha_poly` only.
+
+ONE DESIGN REFERENCE WAS CONSULTED LATER, and this paragraph exists
+because the sentence above kept being read as though it covered the
+module's whole history rather than its first pass. On 2026-07-21 the
+"I5" audit diffed this module against `jedisct1/zig-hpke` (MIT,
+<https://github.com/jedisct1/zig-hpke>), a pure-Zig RFC 9180
+implementation. Its source was read — closely enough to compare method
+names and error-handling idioms — and the comparison found a real defect:
+`Context.seal`/`.open` guarded the caller's `out` buffer with a
+`std.debug.assert`, which ReleaseFast and ReleaseSmall compile out, while
+`zig-hpke` made the equivalent check unconditionally. Fixed in commit
+`15c6e89` (`error.InvalidLength` in every build mode); the citations are
+at `src/schedule.zig:99` and `:1024` and in `SPEC.md`. No zig-hpke source
+was copied or ported, so this remains a provenance note carrying no
+condition — but "no implementation was consulted" was not true of the
+module as it stands, and saying so in a public repository was the defect.
+
+The RFC 9180 Appendix A known-answer test vectors (`kat_rfc9180.zig`) were
+fetched directly from <https://www.rfc-editor.org/rfc/rfc9180> for this
+pass (A.1 `DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM` embedded
+in full; A.2 `.../ChaCha20Poly1305` and A.3 `DHKEM(P-256, HKDF-SHA256),
+HKDF-SHA256, AES-128-GCM` embedded as headers). This is a public
+specification artifact — the RFC's own published conformance vectors —
+not copied from any other implementation's test suite.
+
+`std.crypto.dh.X25519`, `std.crypto.ecc.P256`,
+`std.crypto.kdf.hkdf.HkdfSha256` (`.extract`/`.extractInit`/`.expand`),
+`std.crypto.aead.aes_gcm.{Aes128Gcm,Aes256Gcm}`, and
+`std.crypto.aead.chacha_poly.ChaCha20Poly1305` are used via their public APIs
+(MIT, part of Zig itself) — see `suite.zig`/`dhkem.zig`/`schedule.zig`'s
+module docs for the specific API recon (e.g. P-256's raw ECDH is
+`P256.fromSec1(pk).mul(sk, .big).affineCoordinates().x.toBytes(.big)` —
+the shared X coordinate only, per RFC 9180 §4.1 — since std ships no
+packaged "P-256 DH keypair" type the way it does `X25519.KeyPair`).
+
+**Copyleft:** NONE-SHIPPED — no GPL/LGPL/AGPL source was consulted or copied anywhere in this
+module; the only third-party material is Go's BSD-3-Clause code below.
+
+**Status: complete — crypto-implementation pass done (2026-07-12).** All
+former stubs (DHKEM `Encap`/`Decap`/`AuthEncap`/`AuthDecap`/
+`DeriveKeyPair` for X25519 and P-256, `KeySchedule`, `Context.seal`/
+`.open`/`.exportSecret`, `sealBase`/`openBase`) are implemented
+clean-room from the RFC 9180 text and KAT-validated byte-exact against
+the RFC's own Appendix A.1 (full vector, end-to-end), A.2
+(ChaCha20Poly1305), and A.3 (P-256) conformance vectors — 41/41 tests,
+Debug and ReleaseFast. See `SPEC.md`'s done-record for the per-item
+verification detail.
+
+Go crypto/hpke (2026-10-31) — CONDITION
+=======================================
+
+This file carries a CONDITION from 2026-10-31.
+
+- `src/pq.zig` and `src/kdf.zig` port the draft-ietf-hpke-pq construction
+  (ML-KEM and hybrid KEMs, SHAKE one-stage `LabeledDerive`) and
+  `src/schedule.zig`'s one-stage key schedule follows `newContext` in
+  Go 1.26.8 `src/crypto/hpke/{pq.go,kdf.go,hpke.go}` (read from the Debian
+  golang-1.26-src package). Each ported function says so in its comment.
+- `src/testdata/go_vectors.zig` reproduces the test vectors of Go 1.26.8
+  `src/crypto/hpke/testdata/rfc9180.json` and `hpke-pq.json` (generated by
+  `tools/gen_go_vectors.py`; input sha256 in the file header).
+
+What reaches a binary (2026-12-04): Zig analyses only what a build
+instantiates, and `Kdf.one_stage` / the KEM are compile-time parameters.
+The Go-derived code is compiled in only when a consumer instantiates a
+one-stage (SHAKE) KDF or a PQ/hybrid KEM. A build using only the RFC 9180
+DHKEM + HKDF suites (e.g. `tlsclient`'s ECH) contains none of it, and only
+such a binary is free of the condition below.
+
+Both are under Go's licence, reproduced here as it requires:
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

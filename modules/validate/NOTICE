@@ -1,0 +1,148 @@
+validate — third-party attribution
+====================================================================
+
+This module's own code is MIT (see the repository LICENSE). It additionally
+reproduces third-party TEST-CASE TEXT, and compiles in a table derived from the
+Unicode Character Database (below), whose copyright notices must be preserved
+in any copy. Redistributing this module — alone or as part of zig-libs — must
+keep this file with it.
+
+This adds no condition beyond MIT's own: it is the same "preserve the notice"
+requirement that already applies to zig-libs' own code, owed to a different
+author. No third-party SOURCE CODE is present — only test fixtures (JSON
+schema + test-case files) and Unicode data.
+
+## json-schema-org/JSON-Schema-Test-Suite — `optional/format/`
+
+The `Rule.format` assertions (`email`, `uri`, `uri_reference`, `uuid`, `ipv4`,
+`ipv6`, `hostname`, `date`, `time`, `date_time`, `duration`, `json_pointer`)
+are anchored against the official corpus published at
+https://github.com/json-schema-org/JSON-Schema-Test-Suite, pinned at commit
+`be54236db6e8e6bb2e098ed16fb4c61e73f5a9ac` (2026-08, `tests/draft2020-12/`):
+
+  * vendored verbatim under `src/testdata/json-schema-test-suite/optional/format/`
+    (12 files — every `optional/format/*.json` file whose `format` value is
+    one this module implements)
+  * driven mechanically by `src/json_schema_format_vectors.zig` (one entry
+    per file, `@embedFile`d) and `src/json_schema_format_test.zig` (the
+    runner, both directions — `valid: true` must pass and `valid: false`
+    must be rejected)
+
+This module implements JSON Schema 2020-12's `format` VOCABULARY (a set of
+independent string-shape assertions), not the full JSON Schema document
+model (`type`/`properties`/`$ref`/`allOf`/etc. composition) — its `Rule`
+struct is this module's own vocabulary, only modeled after JSON Schema's
+keyword semantics (see this module's `README.md` `Provenance:` statement and
+root.zig's module doc). So only the
+`format`-keyword sub-corpus is in scope; the main per-keyword suite
+(`tests/draft2020-12/*.json`, outside `optional/`) tests a document model this
+module does not have and is not vendored.
+
+Not vendored, deliberately: `optional/format/idn-email.json`,
+`idn-hostname.json`, `iri.json`, `iri-reference.json`, `uri-template.json`,
+`relative-json-pointer.json`, `regex.json`, `ecmascript-regex.json`,
+`unknown.json` — formats this module's `Format` enum does not implement (see
+json_schema_format_vectors.zig's doc comment and the "vendored file count
+matches expectation" canary in json_schema_format_test.zig).
+
+Within the vendored files, `json_schema_format_test.zig`'s `group_skips` /
+`case_skips` name specific corpus material outside this module's documented
+subset (with a reason each, counted by a canary, never silently dropped):
+the "A-label (punycode) host names" group in `hostname.json` (IDNA/Unicode
+BIDI semantic validation, not RFC 1123 label shape); five `email.json` cases
+requiring a quoted-string local part or a domain address-literal (`isEmail`'s
+documented "practical RFC 5321 subset"); the `uri.json` authority-shape
+(userinfo/port) cases (`isUri`'s documented "not a full parser: component
+splitting and authority shape are out of scope"); and the `time.json` /
+`date-time.json` leap-second-outside-23:59 and offset-optional cases (both
+pre-existing, documented `isTime` design choices — see root.zig).
+
+The suite's own terms (`LICENSE` at the pinned commit):
+
+    Copyright (c) 2012 Julian Berman
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
+
+Only test-fixture text is reproduced. The implementation under test
+(`validateFormat` and friends in `src/root.zig`) is the authors' own (MIT);
+its DESIGN reference (JSON Schema 2020-12 + the cited RFCs) is recorded in
+this module's `README.md` `Provenance:` statement as provenance, not as a
+condition.
+
+## Unicode Character Database — `src/case_tables.zig`
+
+`src/case_tables.zig` is the set of code points whose simple lowercase
+(resp. uppercase) mapping differs from themselves (`UnicodeData.txt` fields
+13/12) in Unicode 15.0.0, as Go 1.26's `unicode.ToLower` / `unicode.ToUpper`
+answer them; it is generated by `tools/go_casetables` and compiled into the
+module (the `lowercase` / `uppercase` formats test against it). It is a
+TRANSFORMED form of the data, not a copy of the file: each set is re-encoded
+as (lo, hi, stride) runs. The Unicode License v3 permits modification; the
+notice below is reproduced because its clause (a) asks that it appear with all
+copies of the Data Files. Reproduced verbatim and in full from
+https://www.unicode.org/license.txt (as carried in `modules/encoding/NOTICE`,
+fetched 2026-09-09):
+
+    UNICODE LICENSE V3
+
+    COPYRIGHT AND PERMISSION NOTICE
+
+    Copyright © 1991-2026 Unicode, Inc.
+
+    NOTICE TO USER: Carefully read the following legal agreement. BY
+    DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+    SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+    TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+    DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of data files and any associated documentation (the "Data Files") or
+    software and any associated documentation (the "Software") to deal in the
+    Data Files or Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, and/or sell
+    copies of the Data Files or Software, and to permit persons to whom the
+    Data Files or Software are furnished to do so, provided that either (a)
+    this copyright and permission notice appear with all copies of the Data
+    Files or Software, or (b) this copyright and permission notice appear in
+    associated Documentation.
+
+    THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+    KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+    THIRD PARTY RIGHTS.
+
+    IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+    BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+    OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+    WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+    ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+    FILES OR SOFTWARE.
+
+    Except as contained in this notice, the name of a copyright holder shall
+    not be used in advertising or otherwise to promote the sale, use or other
+    dealings in these Data Files or Software without prior written
+    authorization of the copyright holder.
+
+## go-playground/validator — `src/postcode_table.zig`
+
+The per-country postcode patterns are copied verbatim from `postcode_regexes.go`
+of go-playground/validator v10.30.5 (MIT License, Copyright (c) 2015 Dean Karn,
+https://github.com/go-playground/validator), and the verdicts in
+`src/go_postcode_vectors.zig` are that library's. The licence text is that of
+the MIT License; the copyright notice above must be preserved with the table.

@@ -1,0 +1,54 @@
+fontsubset — provenance note
+
+typst/subsetter 0.2.6 (https://github.com/typst/subsetter, commit
+e7db1a2de20f2b43213593be800bba39841c6002), MIT OR Apache-2.0, was read for
+what a subset for embedding consists of: the closure over the components of
+composite glyphs, glyphs renumbered in their order of use, which tables are
+kept, the choice of the loca format and the check sums. No code was copied;
+the file formats follow Microsoft's OpenType specification.
+
+fontTools 4.61.1 (MIT), Lib/fontTools/subset/cff.py and cffLib/transforms.py,
+was read for what its subsetter does by default with CFF subroutines (keep
+them, drop the unused ones, renumber the rest, and the bias of each INDEX), for
+dropping unused font dicts and for the closure over seac. No code was copied;
+CFF and Type 2 charstrings follow Adobe's Technical Notes #5176 and #5177.
+
+fontTools 4.61.1 (MIT), Lib/fontTools/ttLib/woff2.py and sfnt.py, was read
+for the choices its WOFF 2.0 and WOFF writers make where the W3C texts leave
+them open: Brotli quality 11 in font mode, the glyf/loca transform applied by
+default and the hmtx one not, the shortest triplet and 255UInt16 forms, a
+box written only when it is not the points' own, tables untransformed when a
+glyph has cubic curves, head flag bit 11, the version from fontRevision, zlib
+level 6 per table and head stored as it is. No code was copied; the formats
+follow the W3C WOFF 1.0 and WOFF 2.0 Recommendations.
+
+fontTools 4.61.1 (MIT), Lib/fontTools/subset/__init__.py, was read for what
+its subsetter does with GSUB, GPOS and GDEF by default: the default feature
+list, the order of its steps (features filtered, unreachable lookups dropped,
+the GSUB closure with its rules for contexts, GDEF first with its mark glyph
+sets, subtables filtered and class definitions renumbered, empty lookups,
+features and languages dropped, duplicate features merged), and what hinting
+off removes. No code was copied; the tables follow Microsoft's OpenType
+specification (GSUB, GPOS, GDEF, common table formats).
+
+fontTools 4.61.1 (MIT), Lib/fontTools/varLib/instancer/__init__.py,
+varLib/iup.py, varLib/models.py, varLib/mvar.py, ttLib/tables/_g_l_y_f.py and
+_g_v_a_r.py, was read for how its instancer pins every axis of a variable
+font: clamping and normalising the location, the avar map and its 2.14
+rounding, the scalar of a tuple's region, the order deltas are scaled, summed
+and rounded in, interpolation of untouched points (IUP), phantom points and
+the advance and side bearing taken from them, the box of a composite, the
+MVAR fields and the weight, width and slant it sets, and the overlap flags.
+No code was copied; the tables follow Microsoft's OpenType specification
+(fvar, avar, gvar, cvar, MVAR, item variation store, OpenType Font
+Variations Overview).
+
+fontTools (MIT) generated the expected files and the test fonts in
+src/testdata from fonts of our own (tools/make_fixtures.py: TrueType, a
+name-keyed and a CID-keyed CFF font with hand-written charstrings); none of
+its code is here. tools/make_layout_fixture.py builds fixture_layout.ttf with
+fontTools' feaLib and writes layout_goldens.txt from fontTools' subsets of it
+(tools/layout_dump.py writes the tables out line by line). tools/make_var_fixture.py builds
+fixture_var.ttf with fontTools' fontBuilder and writes var_goldens.txt from
+fontTools' instances of it. tools/oracle.py drives fontTools, and optionally the
+opentype-sanitizer wheel's ots-sanitize, as foreign readers of our output.

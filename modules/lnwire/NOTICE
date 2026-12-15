@@ -1,0 +1,197 @@
+lnwire — third-party attribution
+====================================================================
+
+This module's own code is MIT (see the repository LICENSE). It additionally
+reproduces third-party TEST-CASE DATA from two upstream sources: BOLT#7's
+own spec-repository vectors (Creative Commons Attribution 4.0 International,
+CC-BY 4.0) and `lightningdevkit/rust-lightning`'s encode/decode test hex
+(dual MIT / Apache-2.0). Both require attribution to be preserved in any
+copy. Redistributing this module — alone or as part of zig-libs — must keep
+this file with it.
+
+CC-BY 4.0 permits redistribution and MODIFICATION (unlike a stricter case
+elsewhere in this repository — the `xml` module excludes the James Clark
+`xmltest` sub-suite entirely because ITS terms permit only unmodified
+redistribution of the whole archive; see `modules/xml/NOTICE`). This module's
+CC-BY 4.0 source imposes no such restriction, so a filtered/re-packaged
+subset (a mechanically-generated Zig vectors file, not the upstream JSON
+file itself) is within what the licence grants, same as every other
+`modules/<name>/NOTICE` "third-party attribution" file in this repository.
+
+No third-party SOURCE CODE is present anywhere in this module — only test
+vectors. `bolt1.zig`/`bolt2.zig`/`bolt7.zig` are clean-room from the public
+BOLT#1/#2/#7 specifications (see README.md's "Provenance:" line and
+SPEC.md); no third-party Lightning implementation's CODE was ported,
+studied, or consulted — the `lightningdevkit/rust-lightning` vectors below
+are frozen HEX OUTPUT their tests assert against, extracted mechanically
+without reading how their encoder/decoder is implemented (see "What an
+anchor is" reasoning in the second source's section below).
+
+## `lightning/bolts` — the BOLT#7 specification repository's own
+## test-vector suite
+
+  https://github.com/lightning/bolts
+  Licensed under CC-BY 4.0: http://creativecommons.org/licenses/by/4.0/
+  (stated in the repository's own README.md; there is no separate LICENSE
+  file — CC-BY 4.0 has none to reproduce beyond the attribution above).
+  Fetched 2026-08-02 at commit `35e79db504560b9d3494a0ed07bf1e8379c3663a`
+  (branch `master`) — the same commit already cited in the sibling
+  `modules/lninvoice/NOTICE`.
+
+One file is a test-vector source for this module:
+
+  * `bolt07/extended-queries.json` (10 rows, ALL vendored verbatim) —
+    transcribed mechanically (never hand-typed) into
+    `src/bolt7_extended_queries_kat_vectors.zig`; each row's `hex` wire
+    bytes and the `msg` fields this module's codec actually interprets
+    (`chainHash`, `firstBlockNum`/`numberOfBlocks`, `complete`,
+    `shortChannelIds`, `timestamps`, `checksums`, `query_option`) are
+    reproduced. Driven by `bolt7.zig`'s three "official BOLT#7 vector
+    (lightning/bolts bolt07/extended-queries.json): ..." tests, which
+    exercise both DECODE (parse the official `hex`, assert fields) and
+    ENCODE (build from the vector's own decoded fields, assert byte-exact
+    `hex`) for `query_channel_range`, `reply_channel_range`, and
+    `query_short_channel_ids`.
+
+    4 of the 10 rows use the `COMPRESSED_ZLIB` short_channel_id (and, in
+    two of those, `query_flags`/`timestamps_tlv`) encoding — this module
+    has no zlib codec (SPEC.md/README's Scope) and does not interpret
+    `query_flags`' bit-array content at all regardless of its own
+    encoding, so those rows' compressed *content* is not independently
+    reconstructed; the module's codec treats the encoding-type byte plus
+    payload as one opaque blob throughout, and `bolt7.zig`'s tests still
+    check everything they express directly in the wire bytes (the
+    encoding-type byte itself, `chain_hash`, the block-range/complete
+    fields, and — since BOLT#7 never compresses it — `checksums_tlv`'s raw
+    content even in an otherwise-`COMPRESSED_ZLIB` row) plus a byte-exact
+    decode→re-encode round trip of the opaque blob. See `bolt7.zig`'s test
+    bodies and this module's anchor record (`SPEC.md` § Anchoring) for exactly which rows
+    fall on which side.
+
+## `lightningdevkit/rust-lightning` — an independent Lightning
+## implementation's own encode/decode test hex
+
+  https://github.com/lightningdevkit/rust-lightning
+  Dual-licensed MIT / Apache-2.0: `LICENSE-MIT`, `LICENSE-APACHE`, and
+  `LICENSE.md` at the repository root (all three present).
+
+  LICENCE ELECTION — MIT, not Apache-2.0, the same election `rescue` and
+  `lninvoice` make and for the same reason: Apache-2.0 §4 attaches conditions
+  MIT does not (§4(a), a copy of the licence must be GIVEN to every recipient;
+  §4(b), modified files must carry prominent notices of change), and root
+  NOTICE's whole promise is that every condition in this collection is the same
+  MIT-shaped one. Electing MIT keeps that promise where upstream offers a
+  licence that adds none.
+
+  CORRECTED 2026-09-09: the election above was already the intent — "this
+  module takes the MIT option" — but the MIT text it elects was nowhere in this
+  file, and MIT asks for exactly that ("The above copyright notice and this
+  permission notice shall be included in all copies"). The sibling
+  `modules/lninvoice/NOTICE` had it right for its own MIT source and this file
+  did not. It is reproduced below.
+
+  ⭐ Upstream's `LICENSE-MIT` carries NO copyright line — it opens on
+  "Permission is hereby granted…" (re-verified by download 2026-09-09), so
+  there is no notice to retain and none is invented here. The text is
+  reproduced as published:
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+  `lightning/src/ln/msgs.rs`, as of the last commit touching that file on
+  the `main` branch at fetch time, commit `8b1c7710959c67742b051a9cfccf75a373ee30f5`
+  (`main` branch tip `676bcb144173d742d4c61663123945a62ecc7736` at fetch
+  time, 2026-08-02).
+
+BOLT#7's own spec repository (`lightning/bolts`, above) carries no test
+vectors for `channel_announcement`/`node_announcement`/`channel_update`.
+`lightningdevkit/rust-lightning` — a separate, independent implementation,
+not the spec — has three `#[test]` functions (`encoding_channel_announcement`,
+`encoding_node_announcement`, `encoding_channel_update`, each calling a
+`do_encoding_*` helper with every boolean-parameter combination the test
+actually drives) that build a message from explicit field values and assert
+the serialized bytes equal a hex literal. What is vendored here is only that
+FROZEN HEX OUTPUT and the field values that produce it — never their
+encoder/decoder's own source, and never read for its own sake (see "What an
+anchor is" in the task that added this: reading an independent
+implementation's CODE and writing tests from it would just relocate their
+reading of BOLT#7 into this module's head; only the hex their encoder
+actually emitted, transcribed mechanically, is an anchor).
+
+  * `lightning/src/ln/msgs.rs` (22 combinations across the three messages,
+    ALL vendored: 4 for `channel_announcement`, 10 for `node_announcement`,
+    8 for `channel_update` — exactly the parameter tuples each upstream
+    `#[test]` function calls its `do_encoding_*` helper with, none
+    synthesized) — transcribed mechanically into
+    `src/bolt7_announcement_update_kat_vectors.zig`; each combination's full
+    wire hex (rust-lightning's `target_value`, which — unlike this module's
+    own `decode*`/`serialize*` pair — never includes BOLT#1's 2-byte `type`
+    field; see that file's module doc comment for how the type is
+    reattached before driving this module's codec) plus every field value
+    that produces it. Driven by `bolt7.zig`'s three "official BOLT#7 vector
+    (rust-lightning msgs.rs encoding_*): ..." tests, which exercise both
+    DECODE (parse the official bytes, assert every field including the
+    4-signature order in `channel_announcement` and the excess/trailing
+    data BOLT#7 requires be preserved) and ENCODE (build from the vector's
+    own fields, assert byte-exact output) — closing the "round-trip only"
+    gap this module's anchor record (`SPEC.md` § Anchoring) previously recorded for these
+    three messages. All 22 vectors are fully usable in both directions —
+    none exercise a `lnwire`-unimplemented encoding (unlike 4 of the
+    `bolt07/extended-queries.json` rows above), since this module's
+    `node_announcement.addresses` and `channel_announcement.features` are
+    opaque byte slices regardless of address-descriptor kind or feature-bit
+    meaning.
+
+  * `lightning/src/ln/msgs.rs`, `encoding_init`/`encoding_error`/
+    `encoding_warning`/`encoding_ping`/`encoding_pong` (fetched 2026-08-08,
+    `main` branch commit `3e0c26973a66e945088c64793b4e35cfb01b9b78`) — two of
+    upstream's five `init` sub-cases (the ones with no legacy-globalfeatures
+    derivation, so every input byte is the literal field value), plus
+    `error`/`warning`'s shared vector and `ping`/`pong`, transcribed
+    mechanically into `src/bolt1_kat_vectors.zig`. Closes the gap
+    this module's anchor record (`SPEC.md` § Anchoring) previously mis-recorded as covered:
+    "BOLT#1 App A/B" (BigSize/TLV) anchors the *primitives* `init`/`error`/
+    `ping`/`pong` are built from, not those messages themselves, which had 0
+    external vectors before this pass — self round-trip and hostile-
+    truncation only. Driven by `bolt1_kat_test.zig`.
+
+  * `lightning/src/ln/msgs.rs`, `encoding_channel_reestablish`,
+    `encoding_channel_reestablish_with_next_funding_txid`,
+    `encoding_channel_reestablish_with_funding_locked_txid`,
+    `encoding_update_fail_malformed_htlc`, `encoding_announcement_signatures`,
+    `encoding_gossip_timestamp_filter` (fetched 2026-10-06, `main` branch commit
+    `15c5d9b8459e852f2b33586e586e3e90307114ee`; upstream `LICENSE-MIT` re-checked
+    the same day, still the MIT body with no copyright line) — every case,
+    transcribed mechanically (decimal `vec![..]` literals converted to hex by
+    regex, lengths checked) into `src/bolt2_reestablish_malformed_kat_vectors.zig`
+    and `src/bolt7_sigs_filter_kat_vectors.zig`. Driven by `bolt2.zig`'s and
+    `bolt7.zig`'s "official vector (rust-lightning msgs.rs encoding_…)" tests.
+    The 10 `encoding_node_announcement` vectors above additionally anchor the
+    address-descriptor walker/encoder (`bolt7.zig`) and `features.zig`.
+
+Implementation vs. test-data distinction: the BOLT#1/#2/#7 wire-format
+CODEC in `bolt1.zig`/`bolt2.zig`/`bolt7.zig` is this module's own
+clean-room work from the public spec text (`01-messaging.md` /
+`02-peer-protocol.md` / `07-routing-gossip.md`) — that needs no
+attribution per root `NOTICE` §0 (a public spec is not a copyrightable
+work). What is reproduced here, and only here, is third-party TEST-CASE
+DATA — the SPECIFICATION AUTHORS' OWN vectors (`lightning/bolts`) and an
+INDEPENDENT IMPLEMENTATION'S frozen encoder output (`rust-lightning`) —
+which is precisely why this notice exists and lives beside it rather than
+in root `NOTICE` (per root `NOTICE` §1: attribution for reproduced
+third-party data travels with the module that owes it).

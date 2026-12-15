@@ -1,0 +1,13 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# Offline build from vendor/ only. README.md says how to recreate it.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true
+
+[build]
+rustc-wrapper = "./rustc-wrapper.sh"

@@ -1,0 +1,141 @@
+poseidon — third-party attribution
+====================================================================
+
+This module's own code is MIT (see the repository LICENSE). Its parameter
+GENERATOR ports the Poseidon authors' reference implementation, whose copyright
+notice MIT requires be preserved in any copy. Redistributing this module —
+alone or as part of zig-libs — must keep this file with it.
+
+This adds no condition beyond MIT's own: it is the same "preserve the notice"
+requirement that already applies to zig-libs' own code, owed to a different
+author.
+
+## hadeshash reference implementation  (affects: src/grain.zig,
+## src/mds_security.zig, tools/subspace_trail.py)
+
+`src/grain.zig` ports the reference `generate_parameters_grain.sage`: the 80-bit
+Grain LFSR and its seeding (`init_generator`), the round-constant draw
+(`generate_constants`) and the Cauchy MDS construction (`create_mds_p`).
+`src/mds_security.zig` ports the candidate-acceptance checks from the same
+script — `algorithm_1`, `algorithm_2`, `algorithm_3`,
+`check_minpoly_condition`, `generate_vectorspace` and `subspace_times_matrix`
+(the subspace-trail tests of Grassi-Rechberger-Schofnegger) — and ships literal
+transcriptions of them alongside the proved-equivalent fast paths the module
+actually runs.
+
+Source: https://extgit.iaik.tugraz.at/krypto/hadeshash (IAIK, Graz University of
+Technology), as carried into HorizenLabs' `poseidon2`. Its license is MIT,
+reproduced here as its terms require:
+
+    Copyright (c) 2019 Graz University of Technology
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+The exact script `tools/interop.zig` and the files above call
+`reference_params.sage` is HorizenLabs' `poseidon2_rust_params.sage`
+(https://github.com/HorizenLabs/poseidon2, file last changed in commit
+`bb476b9ca38198cf5092487283c8b8c5d4317c4e`; repository licensed MIT OR
+Apache-2.0), SHA-256
+`c301c6d074b58cc27f117f59971f405a16c57d10e6140f1025643fa25ba75223`, verified
+byte-identical on 2026-09-17. It is not vendored here; fetch it from there.
+
+`tools/subspace_trail.py` is a SECOND port of the same acceptance checks, on
+sympy, written to cross-check the Zig one; it is this repository's own file
+(MIT) and reproduces no sage source verbatim, but it is derived from the same
+script and is named here for that reason. It is a test instrument: nothing in
+the published module builds it or runs it, and `zig build test-poseidon` never
+spawns it — `src/mds_replay_test.zig` replays a captured transcript instead.
+
+Deliberate divergences from the reference are documented in `src/grain.zig`'s
+module doc (rejection vs reduction in two places, and the Grain output filter's
+bit consumption) and in `src/mds_security.zig`'s (the two proved rewrites, and
+`check_minpoly_condition` belonging to `generate_matrix_partial` rather than to
+`generate_matrix`'s acceptance loop).
+
+## NOT reproduced here: circomlib / circomlibjs
+
+**Copyleft:** NONE-SHIPPED — circomlibjs is an ORACLE this module RUNS, not code
+it ships: every number here that involves it was produced by executing it, so no
+circomlib source and no circomlib data is in this repository.
+
+`iden3/circomlibjs` (**GPL-3.0**, stated in its `package.json`) and
+`iden3/circomlib` (**LGPL-3.0**, the circom circuits) are used only as
+comparison targets, and only ever by being *run* or by being *digested* — never
+by being copied:
+
+* `src/vectors_test.zig`'s circomlibjs known answers are computed by
+  `tools/gen_vectors.mjs`, which imports circomlibjs from a disposable clone,
+  runs both its reference and its optimized implementation and requires the two
+  to agree. The clone lives outside this tree (`.zig-cache/`, gitignored) and
+  what the generator prints is this repository's own measurement of a black box,
+  not a transcription of upstream's test file. Last regenerated 2026-09-06
+  against circomlibjs 0.1.8 (`48b3ab37013c5ed21e9ff8a80a5b010795c97094`): every
+  value was unchanged — Poseidon is deterministic — which is the point, since
+  what the run replaced was the provenance and not the arithmetic.
+* `src/constants_test.zig` pins SHA-256 digests of tables THIS module derives
+  with its own Grain-LFSR port, and documents how to re-clone circomlibjs and
+  recompute the comparison yourself. A digest is not the data.
+
+Nothing at all is taken from `iden3/circomlib`; it is a design reference,
+recorded as such in this module's `README.md` `Provenance:` statement and in
+`SPEC.md`. No circomlib or circomlibjs source and no circomlib or circomlibjs
+data is present in this repository, so their terms do not reach this module.
+
+## neptune (Filecoin / Lurk Poseidon)  (affects: src/neptune.zig, src/grain.zig
+## (`sbox_tag`, `cauchy_consecutive`), src/neptune_test.zig,
+## src/testdata/neptune_vectors.txt, tools/oracle)
+
+`src/neptune.zig` follows the parameters and framing of `neptune`
+(https://github.com/argumentcomputer/neptune, formerly filecoin-project/neptune
+and lurk-lab/neptune; commit b06f03c5abcb6ff72625349572b21241956d55df,
+2025-03-10), which is licensed `MIT OR Apache-2.0`; this module takes it under
+the MIT terms. What is taken, as facts and algorithms read from its source and
+re-expressed in Zig, not copied code: the round-number search of
+`round_numbers.rs` (itself a port of the Poseidon authors' `calc_round_numbers.py`),
+the domain tags of `hash_type.rs`, the Grain seed tag and the consecutive-integer
+Cauchy MDS of `round_constants.rs`/`mds.rs`, the digest position of
+`poseidon_alt.rs`. `src/neptune_test.zig` carries known answers and table values
+copied from neptune's test suite and `parameters/` directory (data), and
+`src/testdata/neptune_vectors.txt` is the output of RUNNING neptune
+(`tools/oracle`). Its copyright and permission notice (the `LICENSE-MIT` text,
+holder as named in `LICENSE-APACHE`):
+
+    Copyright (c) 2018 Filecoin Project
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+The bench programs (`tools/bench.zig`, `tools/oracle`) build and run neptune and
+light-poseidon (Apache-2.0) from source as black boxes; none of their code is in
+the published module.

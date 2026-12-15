@@ -1,0 +1,145 @@
+#!/usr/bin/expect -f
+# Boots the Debian nocloud image with -snapshot (disk changes are discarded
+# on exit — see README "Is -snapshot enough?"), logs in as root, then runs
+# exactly one shell command batch built by run.sh and echoed to stdout
+# between ===VM_CMD_BEGIN=== / ===VM_CMD_END=== markers so run.sh can slice
+# out just the guest's own output from the surrounding kernel/systemd noise.
+#
+# Args: <image> <hashed-root-password> <memory-MB> <command-to-run> [<command-timeout-s>] [<vcpus>]
+#
+# The command timeout is separate from the boot timeout on purpose. Booting is
+# a fixed cost and 90s is generous for it; the COMMAND can be anything from a
+# 6-second netlink suite to a live interop test that holds a socket open for a
+# 60-second budget by design (fleetsim). Sharing one number would either kill
+# the long runs or hide a hung short one.
+#
+# "nocloud" only means "no cloud-init datasource" — it does NOT mean
+# unattended boot. Without credentials, systemd-firstboot blocks on an
+# interactive locale/timezone/root-password wizard forever (verified: it
+# hangs at "Press any key to proceed" and then a live "Please enter the new
+# timezone..." prompt). Fed via QEMU fw_cfg (not SMBIOS OEM strings — those
+# were empirically flaky here, occasionally truncating a credential and
+# leaving one wizard question un-answered; fw_cfg's file-backed transfer
+# doesn't have that problem), these same credentials make firstboot
+# non-interactive and reach a real login prompt in ~10s. This is boot-time
+# credential injection, not image seeding: the image on disk is untouched
+# (and -snapshot discards even the ephemeral in-VM writes on exit).
+#
+# `-cpu host` matters, not just perf: the QEMU default CPU model (no -cpu
+# flag) is missing something Zig-compiled binaries assume even at the
+# "baseline" target CPU, and every test binary died with SIGILL on the very
+# first instruction under it (verified: `qemu-x86_64` user-mode emulation
+# and direct host execution both ran the same binary fine, isolating the
+# fault to full-system QEMU's default CPU model, not the binary or the
+# kernel). Real hardware pass-through via `accel=kvm` + `-cpu host` sidesteps
+# it entirely.
+
+set timeout 90
+set img [lindex $argv 0]
+set hash [lindex $argv 1]
+set mem [lindex $argv 2]
+set runcmd [lindex $argv 3]
+set cmd_timeout [lindex $argv 4]
+if {$cmd_timeout eq ""} { set cmd_timeout 90 }
+# vCPUs. One is right for a netlink suite. It is NOT right for a lane that runs
+# the device, two third-party master processes and their capture taps at once:
+# measured on one vCPU, the IEC 104 client's link timers expired under the
+# contention and it redialled five times in a 60s window, reporting 3 points
+# instead of 45. Starving the counterpart is a lane defect that presents as a
+# protocol failure.
+set vcpus [lindex $argv 5]
+if {$vcpus eq ""} { set vcpus 1 }
+# Extra kernel command-line text — one token, no whitespace (run.sh enforces
+# that). Empty = boot exactly as the image does. Non-empty: after the first
+# login the batch appends it to every `linux` line of /boot/grub/grub.cfg, and
+# the guest reboots once, INSIDE this same qemu process. That is why
+# `-no-reboot` is dropped for this mode: with it, the reboot would end qemu,
+# and -snapshot would discard the edit with it. The overlay lives as long as
+# the process does, so the second boot sees the edited grub.cfg and the image
+# on disk is still never written. run.sh checks /proc/cmdline in the guest
+# afterwards, so an edit that did not take cannot pass for one that did.
+set kappend [lindex $argv 6]
+set reboot_flag [list -no-reboot]
+if {$kappend ne ""} { set reboot_flag [list] }
+
+spawn qemu-system-x86_64 -machine accel=kvm:tcg -cpu host -smp $vcpus -m $mem {*}$reboot_flag -nographic -snapshot \
+    -drive file=$img,format=qcow2,if=virtio \
+    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+    -fw_cfg name=opt/io.systemd.credentials/passwd.hashed-password.root,string=$hash \
+    -fw_cfg name=opt/io.systemd.credentials/firstboot.locale,string=C.UTF-8 \
+    -fw_cfg name=opt/io.systemd.credentials/firstboot.timezone,string=UTC \
+    -fw_cfg name=opt/io.systemd.credentials/firstboot.keymap,string=us
+
+# Login, tolerant of the (harmless, credential-satisfied) firstboot banner
+# and of agetty's own 60s LOGIN_TIMEOUT occasionally firing under host load
+# (observed on a loaded dev box; the retry just re-types "root" — cheap and
+# correct either way).
+proc login_as_root {} {
+    global spawn_id
+    set login_tries 0
+    expect {
+        -re {login: $} {}
+        "Press any key to proceed" { send "\r"; exp_continue }
+        -re {Please enter[^\r\n]*} { send "\r"; exp_continue }
+        "timed out after" {
+            incr login_tries
+            if {$login_tries > 3} { puts "\nFAIL: agetty login timed out repeatedly"; exit 1 }
+            exp_continue
+        }
+        timeout { puts "\nTIMEOUT waiting for login prompt"; exit 1 }
+    }
+    send "root\r"
+    expect {
+        -re {[Pp]assword:} {}
+        "timed out after" { send "\r"; exp_continue }
+        timeout { puts "\nTIMEOUT waiting for password prompt"; exit 1 }
+    }
+    send "zigvm\r"
+    expect {
+        -re {[#\$] $} {}
+        timeout { puts "\nTIMEOUT waiting for shell after login"; exit 1 }
+    }
+}
+login_as_root
+
+if {$kappend ne ""} {
+    # Same split-marker trick as the command batch below: the echo of this
+    # line shows GRUB_"EDITED", only the command's own output says GRUB_EDITED.
+    send "sed -i '/^\\s*linux\\s/ s|\$| $kappend|' /boot/grub/grub.cfg && grep -q -- '$kappend' /boot/grub/grub.cfg && echo GRUB_\"EDITED\" && reboot\r"
+    expect {
+        "GRUB_EDITED" {}
+        timeout { puts "\nTIMEOUT editing grub.cfg for the kernel command line"; exit 1 }
+    }
+    set timeout 180
+    login_as_root
+    set timeout 90
+}
+
+# The end marker is sent SPLIT — `===VM_CMD_"END"===` — and the shell strips
+# the quotes before echoing it back, so what the terminal echoes is
+# `===VM_CMD_"END"===` while what the command finally prints is
+# `===VM_CMD_END===`. That difference is load-bearing.
+#
+# Without it the pattern below matches the tty's echo of this very line, the
+# instant it is sent: `expect` then falls straight through to the poweroff
+# stage while the batch has not even started, `poweroff` sits unread in the
+# tty input buffer, and the only thing actually bounding the run is the 90s
+# EOF wait further down — NOT $cmd_timeout, which never applied to anything.
+# It looked fine for as long as every batch happened to finish inside that 90s.
+# It stopped looking fine the moment a two-protocol fleetsim run needed ~150s:
+# the guest was cut off mid-run, the counterpart logs were never printed, and
+# the failure presented as "TIMEOUT on poweroff", which points at the wrong
+# end of the script entirely.
+send "echo ===VM_CMD_BEGIN===; $runcmd; echo ===VM_CMD_\"END\"===\r"
+set timeout $cmd_timeout
+expect {
+    -re {===VM_CMD_END===} {}
+    timeout { puts "\nTIMEOUT waiting for command to finish" }
+}
+set timeout 120
+
+send "\rpoweroff\r"
+expect {
+    eof {}
+    timeout { puts "\nTIMEOUT on poweroff" }
+}

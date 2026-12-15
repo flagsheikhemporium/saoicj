@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Runs `scripts/test.sh checks-fast` before ANY push that sends commits or
+# a tag (owner, 2026-11-11): every static check that compiles nothing heavy,
+# ~30 s, so a stale pin or a forbidden allocator is refused here instead of
+# turning a full CI run red after 20 minutes. Full compiles stay on GitHub
+# (push CI and full CI). Deleting a remote ref skips it. Escape hatch for an
+# emergency only: ZIGLIBS_SKIP_PREPUSH=1 git push ...
+# Enabled by core.hooksPath=scripts/hooks. (Until 2026-11-11 it also refused a
+# tag still holding the old tag.sh placeholder; tag.sh and hand-pushed tags are
+# gone.)
+set -euo pipefail
+
+sends=0
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [[ "$local_sha" =~ ^0+$ ]] || sends=1
+done
+
+if (( sends )) && [[ "${ZIGLIBS_SKIP_PREPUSH:-0}" != 1 ]]; then
+    cd "$(git rev-parse --show-toplevel)"
+    if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+        echo "pre-push: note: the working tree has uncommitted changes; checks-fast reads the tree, not the pushed commit." >&2
+    fi
+    # checks-fast reads the WORKING TREE. A generated or pinned file that is
+    # regenerated but not committed therefore passes here and fails CI on the
+    # pushed commit: 2026-11-14 the benchkit catalog row was regenerated and
+    # left out of the commit (push CI 43643897430 + full CI 43643944806 red).
+    # For these files the tree and the commit must agree, so refuse.
+    stale_generated="$(git status --porcelain --untracked-files=no -- README.md 'modules/*/SPEC.md' \
+        scripts/checks/ctgrind-expected.tsv scripts/checks/ct-compare-expected.tsv | cut -c4-)"
+    if [[ -n "$stale_generated" ]]; then
+        echo "pre-push: generated/pinned files differ from HEAD -- commit them (or restore them) first:" >&2
+        echo "$stale_generated" | sed 's/^/    /' >&2
+        exit 1
+    fi
+    # Git exports GIT_DIR (and, from a worktree, the worktree's gitdir) to hooks.
+    # checks-fast runs self-tests that build throwaway repos; with GIT_DIR
+    # inherited, their `git init/config/commit` hit THIS repository: 2026-11-15
+    # a push from a worktree set core.bare=true and user t@t in .git/config and
+    # committed the self-tests' scratch onto main and the pushed branch. The
+    # checks need no git environment of the push; drop it.
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE
+    run=(scripts/test.sh checks-fast)
+    command -v hw >/dev/null && run=(hw run --name zl-pre-push --quiet 300 -- "${run[@]}")
+    if ! "${run[@]}" >/tmp/zl-pre-push.log 2>&1; then
+        grep -E 'FAIL|error:' /tmp/zl-pre-push.log | head -20 >&2
+        echo "pre-push: checks-fast failed (full log: /tmp/zl-pre-push.log) -- push refused." >&2
+        exit 1
+    fi
+    echo "pre-push: checks-fast OK" >&2
+fi
+exit 0

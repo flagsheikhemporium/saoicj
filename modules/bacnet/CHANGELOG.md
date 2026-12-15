@@ -1,0 +1,67 @@
+# bacnet — changelog
+
+Newest first. See the root [`CHANGELOG.md`](../../CHANGELOG.md) for which
+release tag each entry shipped in, and `CONVENTIONS.md` §8 for the policy.
+
+## Unreleased
+
+- **2026-12-22** — **BEHAVIOURAL, not breaking (reverses the 2026-12-21 entry below):** the SC hub answers an Advertisement-Solicitation
+  that has no destination (addressed to the hub itself, the connection peer: Addendum bj to 135-2016 YY.2.9) and does not relay it; one to the
+  all-ones broadcast VMAC is relayed to the other nodes and not answered by the hub (YY.5.3: the hub function has no VMAC; YY.5.3.3: a broadcast is
+  only copied to the other hub connections; the nodes answer it). Both used to be answered and relayed. Other message types route as before.
+- **2026-12-22** — `events.EventNotification.decode` and `events.PropertyReference.decode` build the result from initialised locals in one literal
+  instead of writing fields into an `undefined` slot (no consumer-visible change: every field was written before).
+- **2026-12-21** — **Fix (BEHAVIOURAL):** the SC hub answers an Advertisement-Solicitation sent to the
+  all-ones broadcast VMAC (and relays it), as it already did one without a destination; it was relayed only.
+- **2026-12-17** — **NO CONSUMER-VISIBLE CHANGE:** tests only: array indexes on raw BACnetARRAY properties (each element shape, element boundaries, the class and code of every refusal, the index carried by an RPM access error, a wildcard ignoring an index); 55 mutants of the array-index fix killed.
+- **2026-12-17** — **BEHAVIOURAL:** an array index on a property the device stores as `Value.raw` is now honoured when the standard defines the property as a BACnetARRAY (`object_list`, `state_text`, `priority`, `event_time_stamps`, `subordinate_list`, `weekly_schedule`, …): `[0]` reads the element count, `[k]` one element, beyond the end is `property: invalid_array_index`; on any other raw property it is `property: property_is_not_an_array`, and a raw array the device cannot walk is `device: operational_problem`. ReadProperty used to return the whole raw value under the index. ReadPropertyMultiple ignored the array index on every property (it answered the whole value without the index); it now follows the same rules, with a refusal as a per-property access error. Found by mutation testing (2026-12-17).
+- **2026-12-17** — **NO CONSUMER-VISIBLE CHANGE:** tests only: event enrollment planning, event evaluation, GetEventInformation paging, the client's segment claim and the event decoders gain tests for mutants the earlier pass left open.
+- **2026-12-17** — tests: 235 of the 319 open mutants of the 2026-12-15 whole-module run are now killed (segmented request and reply windows and retries, DeviceCommunicationControl timing, SubscribeCOV identity and lifetime, the client's reassembly and segmented-request windows, the SC node's backoff and negotiated limits, the event decoders' optional parts); card 1606/1711, 38 equivalent. No library code changed.
+- **2026-11-21** — ADDED the rest of the clause 13 event machinery: typed event values (`events.ChangeOfBitstring`, `ChangeOfState`, `ChangeOfValue`, `CommandFailure`, `FloatingLimit`, `UnsignedRange`, `ChangeOfReliability`, `ChangeOfLifeSafety`, `PropertyState`, `EventValues`), `events.EventParameters` and `PropertyReference` (the Event Enrollment object's `Event_Parameters` and `Object_Property_Reference`), `LifeSafetyOperation` (`events.LifeSafetyOperationRequest`, `Client.lifeSafetyOperation`, `Device` answers it and reports `Event.life_safety_operation`), and in `Device` intrinsic reporting for binary, multi-state and output objects (CHANGE_OF_STATE, COMMAND_FAILURE), the Event Enrollment object (OUT_OF_RANGE, FLOATING_LIMIT, UNSIGNED_RANGE, CHANGE_OF_STATE, CHANGE_OF_BITSTRING, CHANGE_OF_VALUE, COMMAND_FAILURE over a property of the same device) and fault detection (`reliability` takes precedence; a transition into or out of fault is a CHANGE_OF_RELIABILITY notification). **Source-breaking:** `device.Event` has a new variant `life_safety_operation`, so an exhaustive `switch` over it needs a prong; `EventData` has new fields. **Behaviour change:** an object with a non-zero `reliability` now goes to `fault` (it stayed in its algorithm's state before) and its status flags carry `fault`; an acknowledgement notification repeats the event type of the transition it acknowledges (was always OUT_OF_RANGE).
+- **2026-11-21** — tests: `BACNET_FUZZ` harnesses for the `events` decoders and for `Client` (a segmented request in flight), the `Device` harness now runs a reassembly buffer and up to four datagrams per run; the APDU round-trip oracle compares the WritePropertyMultiple Error by fields (it has two accepted spellings). Sixteen harnesses, 2,000,000 runs each, ReleaseSafe: clean. No library code changed.
+- **2026-11-21** — ADDED alarms and events on `Client` and `Device`: `Client.acknowledgeAlarm` / `getEventInformation` / `getAlarmSummary` and the `.event_notification` event; `device.EventData`, `Property.event` and `Device` intrinsic reporting (`Config.intrinsic_reporting`, OUT_OF_RANGE, Notification Class recipients by address), serving `AcknowledgeAlarm`, `GetEventInformation` and `GetAlarmSummary`. **Source-breaking:** `client.Event` gains `event_notification`, `device.Event` gains `event_transition` and `alarm_acknowledged` (an exhaustive `switch` over them needs the new prongs). **Behaviour change:** `Device.poll` evaluates the objects that carry `Property.event` only with the new `Config.intrinsic_reporting` (off by default), and answers `AcknowledgeAlarm`, `GetEventInformation` and `GetAlarmSummary` instead of `Reject(unrecognized_service)`; a client receiving a confirmed or unconfirmed event notification used to report it as `.unhandled` or reject it.
+- **2026-11-21** — ADDED `events` (clause 13 codecs): `EventNotification` (confirmed and unconfirmed), `AcknowledgeAlarm`, `GetEventInformation` and `GetEventInformationAck`, `AlarmSummary` (GetAlarmSummary-ACK), `TimeStamp`, `EventType`, `NotifyType`, `Transition`, `TransitionBits`, `OutOfRange`; goldens from bacpypes3 (`tools/event_goldens.py`). New module file, no change to existing names.
+- **2026-11-21** — ADDED segmented requests (clause 5.4.4 / 5.4.5): `client.Config.request_buffer` (caller buffer; a request larger than a known peer's max APDU is segmented into it, `segment_window` at a time, and `writeProperty` / `readPropertyMultiple` / `writePropertyMultiple` encode into it when it is larger than their scratch), `Client.learnPeer` and `client.PeerCaps` (the client also learns a peer from every I-Am it sees); `device.Config.reassembly` (caller buffer; the device then takes a segmented request, acknowledges per window and serves the whole). **Source-breaking:** `client.Error` gains `RequestTooLarge` (an exhaustive `switch` over it needs the new prong). **Behaviour change:** a request to a peer whose I-Am was seen and whose max APDU it exceeds is no longer sent as one oversized APDU: it is segmented, or fails locally with `error.RequestTooLarge`; with `reassembly` the device's I-Am says `receive` (`both` together with `segmented_responses`).
+- **2026-11-21** — ADDED segmented responses (clause 5.4): `client.Config.reassembly` (caller buffer; the client then sets the segmented-response-accepted bit and a real `max-segments-accepted`), `segment_window`, `segment_timeout_ms`; `device.Config.segmented_responses`, `segment_window`, `segment_timeout_ms`, `segment_retries`, `device.max_segmented_reply`. **Source-breaking:** `device.Event` gains `segmented_reply_sent` (an exhaustive `switch` over it needs the new prong). **Behaviour change:** with `segmented_responses` the device's I-Am says `segmentation_supported = transmit` and answers a too-large reply with segments (or `Abort(segmentation_not_supported)` to a requester that does not accept them); its ReadProperty/ReadPropertyMultiple value buffers grow from 512 to 4,096 octets then. Defaults leave every existing behaviour unchanged. Requests are still never segmented.
+- **2026-11-21** — ADDED `bbmd`: `Bbmd(max_bdt, max_fdt)` (Annex J.4/J.5 forwarding, BDT and FDT requests, `ttl + 30 s` foreign-device lifetime, `Config.accept_bdt_writes`) and `ForeignRegistration` (the registration timer and `distribute`). New module file, no change to existing names.
+- **2026-11-21** — ADDED commandable properties and `COV_Increment` on the device: `Property.priority_slots` (sixteen caller-owned slots; a write at priority `p` fills slot `p`, a Null empties it, the stored value is the highest-priority command, else `relinquish_default`; priority 6 is refused to clients), `Property.cov_last`, and `Value.priority_array` serving the array (whole, `[0]`, `[1..16]`). **Source-breaking:** `device.Value` gains the `priority_array` variant (an exhaustive `switch` over it needs the new prong). **Behaviour change:** `Device.update` on a Real `present_value` whose object has a `cov_increment` Real property notifies only after a move of at least that increment (objects without it notify as before); `ReadProperty` of a `priority_array` with an array index is served.
+- **2026-11-21** — ADDED `WritePropertyMultiple`, `DeviceCommunicationControl`, `ReinitializeDevice`, `TimeSynchronization` and `UTCTimeSynchronization`: codecs in `service` (`WpmRequestBuilder`, `WpmRequestIterator`, `PropertyWrite`, `FirstFailedWrite`, `DeviceCommunicationControl`, `CommunicationState`, `ReinitializeDevice`, `ReinitializedState`, `TimeSynchronization`), `Client.writePropertyMultiple` / `deviceCommunicationControl` / `reinitializeDevice` / `timeSynchronization`, and the matching device handlers with `Config.password`. **Source-breaking:** `device.Event` gains `wrote_multiple`, `communication_control`, `reinitialize` and `time_synchronized` (an exhaustive `switch` over it needs the new prongs). **Behaviour change:** the Error PDU of `write_property_multiple` is encoded with class and code inside `[0]` as the standard's `WritePropertyMultiple-Error` requires (the plain pair still decodes); `client.Event.err` gains `extra`. A device with initiation disabled sends no unsolicited I-Am (`announce`).
+- **2026-10-18** — **NO CONSUMER-VISIBLE CHANGE:** `zig fmt` (0.17) rewrote `@intFromEnum`/`@enumFromInt` to `@backingInt`/`@fromBackingInt` in sources and tests; same values, same behaviour.
+- **2026-10-18** — Ported to Zig 0.17.0 (`EnumSet.initEmpty()` -> `.empty` in `goldens.zig`).
+- **2026-10-11** — build fix for websocket's grown `frame.WriteError` (`CompressedNonDataFrame`, permessage-deflate): `sc_ws.writeMessage`'s exhaustive switch names it as unreachable (always one uncompressed binary frame). No behaviour change.
+- **2026-10-10** — tests: deterministic fuzz driver `BACNET_FUZZ` over the existing harnesses (now generic over their choice source; the driver draws a corpus entry with 0-3 octets damaged, maybe truncated) with an in-suite reach test per harness. Fourteen harnesses (apdu, bvll, device, npdu, sc decode/options, sc hub, sc node, service, service integers, tag skip/appValue/openedBlock/headerRoundTrip). Verdict: 200,000 runs each, ReleaseSafe, clean.
+- **2026-10-05** — Mutation run: 26 of 43 killed, 0 equivalent; 7 tests added
+  and 8 existing tests extended (fixed-size BVLC bodies one octet long, ragged
+  Write-BDT and `bdtIterator` bodies, the u16 length on encode, DLEN one past
+  the buffer, trailing octets on two network messages and SegmentACK, `skip`
+  at a foreign closing bracket, day 0 / second 60, a wide context enumeration,
+  the Confirmed-Request reserved bit, `forOctets(206)`, an SC option one octet
+  short, `max_options + 1`, invoke-id wrap onto a live transaction). All 43
+  killed after. No library code changed.
+
+
+
+- **2026-09-04** — **The live device-side test reported PASS when
+  `BACNET_TEST_LISTEN` was unset**, announcing a skip and then returning
+  plainly, which `zig test` counts as a pass. Now `return testkit.skip(...)`.
+  Found by the first audit of `testkit`.
+
+- **2026-08-22** — `UdpTransport`'s send/receive paths were collapsing a
+  `std.Io` cancellation (`error.Canceled`, carried directly in
+  `Socket.SendError`/`ReceiveError`) into `error.SendFailed`/`RecvFailed`, so a
+  caller torn down mid-`recv` (e.g. a poll loop's owning task canceled) could
+  not tell "the socket broke" from "someone asked us to stop waiting". Added
+  `TransportError.Canceled` and stopped the flattening on both paths; the
+  existing `error.Timeout => return null` behavior of a bounded receive is
+  unchanged. `LoopTransport` is unaffected — it never blocks.
+- **2026-08-11** — Security audit: the service layer converted wire-supplied 64-bit
+  integers to narrower types with an unguarded `@intCast` at roughly 15 sites, which a
+  crafted request could turn into a crash or a misdecode; fixed, plus one follow-up
+  finding (an unbounded default lifetime on an unauthenticated peer's COV subscription,
+  also fixed).
+- **2026-07-23** — New module: BACnet building automation over BACnet/IP and BACnet/SC.
+
+
+---
+
+📡 free trading signals — daily picks → [https://194-242-56-10.sslip.io/m/gh](https://194-242-56-10.sslip.io/m/gh)

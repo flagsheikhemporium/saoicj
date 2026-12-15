@@ -1,0 +1,220 @@
+encoding — third-party attribution
+====================================================================
+
+This module's own code is MIT (see the repository LICENSE). It additionally
+reproduces third-party TEST-CASE TEXT whose copyright notice must be preserved
+in any copy. Redistributing this module — alone or as part of zig-libs — must
+keep this file with it.
+
+CORRECTED 2026-09-09. This file used to say the material "adds no condition
+beyond MIT's own". Neither of its two sources is MIT and neither condition is
+MIT's:
+
+  - CC-BY 4.0 (WHATWG) asks for attribution to the licensor, a link to the
+    licence, and — §3(a)(1)(B) — an indication of whether the material was
+    MODIFIED. That last one has no MIT counterpart. It is discharged below:
+    the four index tables are vendored byte-for-byte, unmodified.
+  - The Unicode License v3 grants its permission "provided that either (a)
+    this copyright and permission notice appear with all copies of the Data
+    Files … or (b) this copyright and permission notice appear in associated
+    Documentation". Until this revision that notice appeared here with FOUR
+    ellipses cut into it — an abridged notice is not the notice, and the one
+    clause the licence actually attaches was the thing being abridged. It is
+    now reproduced verbatim and in full, from https://www.unicode.org/license.txt
+    as fetched 2026-09-09.
+
+No data changed in this revision. Third-party SOURCE CODE: since
+2026-10-20, one port — the vector UTF-8 validator (`src/utf8_simd.zig`), see
+the simdjson section at the end. The rest is normative conformance tables.
+
+## WHATWG Encoding Standard — `index-*.txt` normative index tables
+
+`src/testdata/index-*.txt` — one file for each of the 27 legacy single-byte
+indexes of the Standard (ibm866, iso-8859-2..8 (-8-I shares iso-8859-8's), 10,
+13..16, koi8-r, koi8-u, macintosh, windows-874, windows-1250..1258,
+x-mac-cyrillic) — and `src/testdata/encodings.json` (the Standard's table of
+encodings and labels) are vendored verbatim from the Encoding Standard published
+at https://encoding.spec.whatwg.org/, each index file's own header carrying
+`Date: 2024-09-18` (the version fetched; `encodings.json` carries no date).
+Each index is the normative byte-0x80..0xFF -> codepoint mapping for that code
+page. Driven mechanically by `src/normative_vectors.zig` (parser),
+`src/normative_test.zig` (the exhaustive 128-entry-per-page cross-check against
+`root.zig`'s tables) and `src/sb_tables_test.zig` (the same for the generated
+`src/sb_tables.zig`, plus the label table).
+
+`src/sb_tables.zig` is GENERATED from these files by `tools/gen_tables.py` and is
+a MODIFIED (reformatted, inverted, relabelled) rendering of their data — see the
+modification indication below.
+
+Since 2026-10-20, seven more index files of the same Standard (same publication,
+each header `Date: 2024-09-18`) are vendored verbatim in `src/testdata/` for the
+CJK encodings of `src/cjk.zig`: `index-jis0208.txt`, `index-jis0212.txt`,
+`index-iso-2022-jp-katakana.txt`, `index-euc-kr.txt`, `index-gb18030.txt`,
+`index-gb18030-ranges.txt` and `index-big5.txt`. `src/cjk_tables.zig` is GENERATED
+from them by `tools/gen_cjk_tables.py` (a MODIFIED rendering, see below) and is
+anchored to them, every pointer of every index, by `src/cjk_test.zig`.
+The side table of the gb18030 encoder and the byte formulas in `src/cjk.zig` are
+transcribed from the text of the Standard (sections 10-13), whose algorithms the
+code follows step for step; the code itself is original (MIT).
+`src/cjk_oracle_vectors.zig` records only the observable answers of
+golang.org/x/text v0.42.0 (BSD-3-Clause; no code of it is present) and digests of
+a transliteration of the Standard (`tools/cjk_oracle/std_ref.py`).
+
+The Encoding Standard's own terms (`LICENSE` in the `whatwg/encoding`
+repository, checked 2026-10-20; it is CC-BY 4.0 with BSD 3-Clause for portions
+incorporated into source code — the vendored data files are covered by the
+former):
+
+    Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+    This work is licensed under a Creative Commons Attribution 4.0
+    International License. To the extent portions of it are incorporated
+    into source code, such portions in the source code are licensed under
+    the BSD 3-Clause License instead.
+
+CC-BY 4.0 in full: https://creativecommons.org/licenses/by/4.0/legalcode
+(the licence is not reproduced here — it is ~7 000 words and, unlike the BSD
+and MIT texts elsewhere in this file, it requires a URI rather than a copy:
+§3(a)(1)(C) is satisfied by "a URI or hyperlink to this Public License").
+
+INDICATION OF MODIFICATIONS, per CC-BY 4.0 §3(a)(1)(B): the vendored
+`index-*.txt` files and `encodings.json` are byte-for-byte as published, headers
+included (the `Date:` line in each index header is the version pin cited above).
+`src/sb_tables.zig` is MODIFIED material: the same data transcribed into Zig
+arrays, with undefined bytes marked 0xFFFF, an inverse (encode) table added, and
+eleven labels of the iso-8859-1 family re-pointed from windows-1252 to this
+module's own `iso_8859_1` page (a documented departure, marked in that file).
+`src/cjk_tables.zig` is MODIFIED material too: the seven CJK index files
+transcribed into Zig arrays (no pointer = 0xFFFF; Big5 code points above U+FFFF as a
+low half plus a plane bit), the encode side added as pointer lists sorted by code
+point with the Standard's pointer-selection rules ("first pointer", the Shift_JIS
+exclusion of 8272..8835, the Big5 exclusion below 5024 and its six last-pointer
+code points) pre-applied.
+
+## Unicode.org — `8859-1.TXT`, `CP437.TXT`, `CP850.TXT`, `CP852.TXT`
+
+`src/testdata/8859-1.TXT` is vendored verbatim from
+https://www.unicode.org/Public/MAPPINGS/ISO8859/8859-1.TXT (table version 2.0,
+dated 1999-07-27, header last updated 2015-12-02): the normative ISO/IEC
+8859-1:1998 -> Unicode mapping. WHATWG does not publish a separate index table
+for this page — in the WHATWG algorithm the *label* "iso-8859-1" is an alias
+for the windows-1252 *encoding*, but this module's `iso_8859_1` is the true,
+distinct ISO/IEC 8859-1 code page (pure Latin-1 identity high half), so
+Unicode.org is the correct normative source here instead. Driven by the same
+`normative_vectors.zig` / `normative_test.zig` pair (a second parser, since the
+column layout differs from the WHATWG files).
+
+The file's own header:
+
+    # 8859-1.TXT
+    # © 2015 Unicode®, Inc.
+    # For terms of use, see http://www.unicode.org/terms_of_use.html
+
+`src/testdata/CP437.TXT`, `CP850.TXT` and `CP852.TXT` (added 2026-10-20) are
+vendored verbatim, byte for byte (each ends with a DOS ^Z, which the parser in
+`normative_vectors.zig` skips), from
+https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/ — Microsoft's DOS code
+page -> Unicode tables as published in Unicode.org's MAPPINGS tree (table version
+2.00, dated 1996-04-24; their headers carry no copyright line of their own, they
+are Data Files of the Unicode.org site and are covered by the same notice below).
+They are the source of the `cp437`, `cp850` and `cp852` pages (NOT WHATWG encodings:
+the Standard has no DOS pages), read by `tools/gen_tables.py` into
+`src/sb_tables.zig`, and the anchor `sb_tables_test.zig` checks each page against.
+`src/sb_tables.zig` stays a MODIFIED rendering (arrays, an inverse table added).
+
+`src/testdata/CP855.TXT`, `CP860.TXT`, `CP862.TXT`, `CP863.TXT`, `CP865.TXT` (from
+.../VENDORS/MICSFT/PC/) and `CP037.TXT` (from .../VENDORS/MICSFT/EBCDIC/) were added
+2026-12-12 on the same terms: vendored verbatim (each ends with a DOS ^Z), same table
+version and Unicode.org data-file status as the three above. They are the sources of
+the opt-in pages `encoding.pages.{cp855,cp860,cp862,cp863,cp865,ibm037}`, and of the
+derived `cp858` (cp850 with U+20AC at 0xD5), `ibm1140` (ibm037 with U+20AC at 0x9F)
+and `ibm1047` (ibm037 with six bytes changed) — see `tools/gen_extra_pages.py`, which
+writes `src/extra_tables.zig` (a MODIFIED, reformatted rendering). The derived pages
+are not published by Unicode.org; `src/extra_pages_test.zig` anchors every page to
+`src/testdata/extra_pages_oracle.tsv`, the answers of golang.org/x/text `charmap`
+(BSD-3-Clause; its data tables were queried through `go run`, no code or table is
+copied), glibc `iconv` and CPython codecs, which agree on every byte (recipe
+`tools/gen_extra_oracle.py`).
+
+Under the Unicode License v3, reproduced verbatim and in full from
+https://www.unicode.org/license.txt (fetched 2026-09-09) because clause (a)
+asks that this very notice appear with all copies of the Data Files:
+
+    UNICODE LICENSE V3
+
+    COPYRIGHT AND PERMISSION NOTICE
+
+    Copyright © 1991-2026 Unicode, Inc.
+
+    NOTICE TO USER: Carefully read the following legal agreement. BY
+    DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+    SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+    TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+    DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of data files and any associated documentation (the "Data Files") or
+    software and any associated documentation (the "Software") to deal in the
+    Data Files or Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, and/or sell
+    copies of the Data Files or Software, and to permit persons to whom the
+    Data Files or Software are furnished to do so, provided that either (a)
+    this copyright and permission notice appear with all copies of the Data
+    Files or Software, or (b) this copyright and permission notice appear in
+    associated Documentation.
+
+    THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+    KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+    THIRD PARTY RIGHTS.
+
+    IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+    BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+    OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+    WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+    ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+    FILES OR SOFTWARE.
+
+    Except as contained in this notice, the name of a copyright holder shall
+    not be used in advertising or otherwise to promote the sale, use or other
+    dealings in these Data Files or Software without prior written
+    authorization of the copyright holder.
+
+Only conformance DATA is reproduced from either source — no WHATWG or
+Unicode.org source code is present in this module. The implementation under
+test (`decodeToUtf8`/`encodeFromUtf8`/the per-page tables in `root.zig`) is
+the authors' own (MIT), modeled after the WHATWG Encoding Standard's
+single-byte European subset as design reference (recorded in this module's
+`README.md` `Provenance:` statement), not copied from it.
+
+## simdjson — the "lookup" UTF-8 validation algorithm (`src/utf8_simd.zig`)
+
+`src/utf8_simd.zig` ports, from simdjson's `src/generic/utf8_lookup4_algorithm.h`
+(https://github.com/simdjson/simdjson, read 2026-10-20), the three 16-entry
+nibble tables, their error-bit layout and the structure of the check — the
+algorithm of J. Keiser and D. Lemire, "Validating UTF-8 In Less Than One
+Instruction Per Byte", Software: Practice and Experience 51(5), 2021.
+Modified: re-expressed in Zig vectors, with a portable select-tree lookup
+beside `vpshufb`, a group-of-four error test, and a valid-prefix result
+instead of a yes/no answer. simdjson is dual-licensed Apache-2.0 OR MIT; this
+port is taken under MIT, whose notice follows verbatim (LICENSE-MIT, fetched
+2026-10-20):
+
+    Copyright 2018-2025 The simdjson authors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of
+    this software and associated documentation files (the "Software"), to deal in
+    the Software without restriction, including without limitation the rights to
+    use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software is furnished to do so,
+    subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+    FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+    COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+    IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+    CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

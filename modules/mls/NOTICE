@@ -1,0 +1,74 @@
+mls — third-party attribution
+=============================
+
+Everything third-party in this module comes from one place, the IETF, and two
+written grants cover all of it. Both are in BCP 78 / the IETF Trust Legal
+Provisions 5.0. Nothing here rests on an argument about what is or is not
+copyrightable; that reasoning was removed on 2026-09-09 once the grants were
+read, and it is in this file's git history if it is ever wanted back.
+
+1. THE 15 JSON FILES under `src/data/` are the MLS working group's interop
+   test vectors, taken from https://github.com/mlswg/mls-implementations at
+   commit `cfd450286d1bfd9cd2519b95c80f9771f94a5b1a` (2026-04-22). Nine are
+   redistributed in full and without modification; `messages.json` keeps a
+   subset of the upstream records (20 of 300, in upstream order), every
+   retained record unmodified; `tree-validation.json`, `treekem.json`,
+   `passive-client-welcome.json`, `passive-client-handling-commit.json` and
+   `tree-operations.json` hold all of their upstream records unmodified but
+   re-serialised, so their bytes differ while their content does not.
+
+   These files were contributed to an IETF working group, which makes them
+   IETF Contributions (RFC 5378 §1.a), and TLP 5.0 §3.a grants anyone the
+   right to copy, publish, display and distribute them — in full under
+   §3.a(i), as unmodified portions under §3.a(iii). §3.a(iii)(x) asks for
+   attribution in return, and this paragraph is it: the material is taken from
+   IETF Contributions to the IETF MLS working group, published at the URL and
+   commit named above.
+
+   The upstream repository carries no LICENSE file of its own. That does not
+   decide anything here — the grant follows from what the contributors did,
+   not from what the repository posted.
+
+2. `src/treemath.zig` IS A LINE-FOR-LINE PORT of the Python listing RFC 9420
+   publishes in Appendix C. TLP 5.0 §4.c licenses code inside IETF documents
+   ("Code Components") under the Revised BSD License, whose clause 1 says to
+   keep the notice, so it is kept:
+
+   Copyright (c) 2023 IETF Trust and the persons identified as the
+   authors of RFC 9420. All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+
+   3. Neither the name of Internet Society, IETF or IETF Trust, nor
+      the names of specific contributors, may be used to endorse or
+      promote products derived from this software without specific
+      prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+   "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+   LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+   FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+   COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+   INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+   (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+   SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+   HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+   STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+   OF THE POSSIBILITY OF SUCH DAMAGE.
+
+   The condition is "keep the notice" and nothing else. It restricts nothing
+   about how this collection is used, and this module stays MIT.
+
+Every other RFC 9420 reference in this module is the specification implemented
+from its prose, which owes nothing — see the root `NOTICE` §0.

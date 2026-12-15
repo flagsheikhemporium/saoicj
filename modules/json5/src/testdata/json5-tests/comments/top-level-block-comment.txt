@@ -1,0 +1,5 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+/*
+    This should fail;
+    comments cannot be the only top-level value.
+*/

@@ -1,0 +1,67 @@
+threshold_ecdsa — provenance note
+==================================
+
+Kept as a module-local NOTICE (same placement as the sibling `frost`/
+`adaptor`/`bls12_381` self-contained crypto modules, not folded into the root
+`NOTICE`).
+
+Provenance
+----------
+
+The protocols, proofs, encodings and parameters (`params`, `num`, `encode`,
+`hashrng`, `common`, `pi_*`, `protocol`, `aux_info`, `keygen`, `signing`,
+`hd`, `spof`, `presig_store`, `codec`, `interop`, `sim`) follow, byte for
+byte, the Rust crates of the LFDT-Lockness (formerly Dfns) project:
+
+  - `cggmp24` 0.7.0, `cggmp24-keygen` 0.7.0, `key-share` 0.7.1 and
+    `paillier-zk` 0.7.0 (github.com/LFDT-Lockness/cggmp21), MIT OR
+    Apache-2.0;
+  - `udigest` 0.2.4 (github.com/LFDT-Lockness/udigest), MIT OR Apache-2.0;
+  - `rand_hash` 0.1.1 (github.com/LFDT-Lockness/rand_hash), Apache-2.0;
+  - `fast-paillier` 0.4.0 (github.com/LFDT-Lockness/fast-paillier),
+    MIT OR Apache-2.0, "Copyright (c) 2023 Dfns";
+  - `generic-ec` 0.5.2 / `generic-ec-zkp` 0.5.0
+    (github.com/LFDT-Lockness/generic-ec), MIT OR Apache-2.0, for the point
+    and scalar encodings;
+
+and the paper they implement: R. Canetti, R. Gennaro, S. Goldfeder,
+N. Makriyannis, U. Peled, "UC Non-Interactive, Proactive, Threshold ECDSA
+with Identifiable Aborts" (IACR ePrint 2021/060, the CGGMP24 revision).
+
+`share_refresh.zig` (`refresh.shares`) follows, byte for byte, the threshold
+key refresh of the crate `cggmp24-key-refresh` 0.7.0-alpha.4
+(`src/threshold.rs`) and its specification (`spec/main.tex`, "Threshold
+(t-out-of-n) Key Refresh"), in the repository LFDT-Lockness/cggmp21 (branch
+`cggmp24/m`, commit 04e1dd42afe3aad5d72348db730b0937411f7f66), MIT OR
+Apache-2.0. The crate is upstream work in progress; see `SPEC.md`.
+
+The test fixtures under `src/testdata/` were written by this repository's
+oracle (`tools/cggmp24`, README there) driving those crates as a black box;
+no Rust code is part of the module.
+
+`reshare_feldman.zig` (`reshare.feldman`) implements published papers,
+written from them:
+
+  - Y. Desmedt, S. Jajodia, "Redistributing Secret Shares to New Access
+    Structures and Its Applications", Technical Report ISSE-TR-97-01, George
+    Mason University, 1997;
+  - T. M. Wong, C. Wang, J. M. Wing, "Verifiable Secret Redistribution for
+    Archive Systems", IEEE Security in Storage Workshop, 2002.
+
+The structure of `reshare.zig` (`reshare.Party`: old committee deals, new
+committee proves its Paillier keys and acknowledges) follows the design of
+bnb-chain/tss-lib's resharing as described in its documentation; no tss-lib
+source was ported. `refresh.zig` (`refresh.Party`) is this module's own
+composition of `refresh.shares` and `aux_info`.
+
+`std.crypto.ecc.Secp256k1`, `std.crypto.hash.sha2` and
+`std.crypto.auth.hmac` are used via their public APIs; the modular
+arithmetic is the sibling `montint` module's.
+
+History: until 2026-12-07 this module held a GG18/GG20 implementation
+(clean-room from R. Gennaro, S. Goldfeder, IACR ePrint 2019/114 and
+2020/540, with a black-box tss-lib anchor); it was replaced by the above and
+deleted. The sibling `dkg` module (share refresh and resharing, with the
+provenance above) was merged into this one on the same day.
+
+No GPL/LGPL/AGPL source was consulted or copied anywhere in this module.

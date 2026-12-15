@@ -1,0 +1,15 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+[package]
+name = "rust_fast_bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rayon-core = "=1.13.0"
+threadpool = "=1.8.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

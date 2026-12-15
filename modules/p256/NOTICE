@@ -1,0 +1,482 @@
+p256 — third-party attribution
+
+This file carries a CONDITION, added 2026-09-06. `src/wycheproof_kat_vectors.zig`
+and `src/wycheproof_der_kat_vectors.zig` reproduce 725 test vectors from the
+Wycheproof project, which is published under the Apache License 2.0. Apache-2.0
+§4 asks for three things MIT does not: that a copy of the License travel with
+the material (§4(a)), that modified files say they were changed (§4(b)), and
+that upstream copyright and attribution notices be retained (§4(c)). All three
+are discharged here. Redistributing this module — alone, or as part of zig-libs
+— must keep this file with it.
+
+WHAT CHANGED AND WHY, 2026-09-06. Until this revision `modules/p256/NOTICE` did
+not exist at all, and the two generated files above were headed
+`// SPDX-License-Identifier: MIT` with nothing anywhere in the module naming
+their licence. `README.md`'s `Provenance:` statement answers a different
+question — it is about the module's CODE ("clean-room from the NIST P-256
+domain parameters", with OpenSSL's nistz256 read for technique shape only) —
+and says nothing about the 358 315 bytes of reproduced third-party test DATA
+that the module also ships. A consumer had no way to learn the obligation
+existed.
+
+The gate that exists for exactly this shape could not see it. `check-catalog`'s
+data-file claim fires on a module carrying a committed file that is neither Zig
+source nor documentation; it was written after `bitcoinscript` was found
+shipping ~2000 rows of Bitcoin Core's `script_tests.json` unattributed.
+`modules/p256/` has zero non-`.zig`/`.md` files: the vectors went through
+`scripts/gen/gen-p256-wycheproof.py` and landed as `.zig`, so no witness was found
+and the check never ran. Reproduced third-party data wearing a generated-source
+extension is invisible to it. This file is the record the gate did not force.
+
+No code changed in this revision, and no code needs to: the condition has been
+in force since the vectors were committed. Only the record is new.
+
+What exactly was taken
+----------------------
+
+  - `src/wycheproof_kat_vectors.zig` — 112 860 B, 241 vectors, from
+    `testvectors_v1/ecdsa_secp256r1_sha256_p1363_test.json` (241 of its 262
+    cases; see the statement of changes for the 21 that were dropped).
+  - `src/wycheproof_der_kat_vectors.zig` — 245 455 B, 484 vectors, from
+    `testvectors_v1/ecdsa_secp256r1_sha256_test.json` (all 484 cases).
+
+    Total: 725 vectors, 358 315 B. Both fetched from
+    https://raw.githubusercontent.com/C2SP/wycheproof/main/ ; the JSON files
+    themselves record their provenance as `google-wycheproof` version `0.9rc5`
+    for 702 of the 725 rows, plus 16 rows from
+    `github/davidben/ecdsa-r-s-edge-cases` 0.1, 4 from
+    `github/davidben/ecdsa-s-pow2` 0.1 and 3 from
+    `github/davidben/ecdsa-non-minimal-tag` 0.1, all redistributed by
+    C2SP/wycheproof under its own licence.
+
+It is not only numbers. The vectors carry 330 distinct authored English
+description strings — "edge case for Shamir multiplication", "appending unused
+0's to r", "signature malleability", "Signature encoding contains incorrect
+types: r=-1, s=Null" — reproduced verbatim as each vector's `.comment` field:
+
+    grep -ho '\.comment = "[^"]*"' modules/p256/src/wycheproof_*_kat_vectors.zig \
+      | LC_ALL=C sort -u | wc -l          ->  330
+
+That is authorial prose, not a fact with one possible expression, so the
+merger-doctrine reasoning the root NOTICE applies to specification-dictated hex
+constants does not reach it. (Use `LC_ALL=C`: under a locale whose collation
+ignores punctuation, `sort -u` folds distinct rows together and undercounts
+these to 303.)
+
+Verified, not assumed. On 2026-09-06 both upstream JSON files were re-fetched
+and compared field by field against the committed Zig, matched on upstream
+`tcId`:
+
+    field           identical
+    pubkey_hex      725 / 725
+    msg_hex         725 / 725
+    sig_hex         725 / 725
+    comment         725 / 725   (718 byte-identical; 7 differ only by the
+                                 documented `"` -> `'` substitution)
+    should_verify   725 / 725   (against upstream `result`)
+
+No hex payload and no `tcId` differs from upstream anywhere in either file.
+
+Upstream copyright notice, retained per Apache-2.0 §4(c)
+--------------------------------------------------------
+
+    Copyright 2016-2026 The Wycheproof Authors, offered under the
+    Apache License 2.0.
+
+(Upstream states this in its `README.md`, under "What license is Wycheproof
+offered under?". The repository's `LICENSE` is the unfilled Apache-2.0
+boilerplate, so its appendix `Copyright [yyyy] [name of copyright owner]` line
+is not itself a notice; the README line above is. Checked 2026-09-06 at
+https://github.com/C2SP/wycheproof.)
+
+Statement of changes, per Apache-2.0 §4(b)
+------------------------------------------
+
+The upstream JSON was transformed into the two Zig files by
+`scripts/gen/gen-p256-wycheproof.py`, which is this repository's own work and is
+MIT. Reading that script, the changes it makes are exactly these:
+
+  1. **Re-encoded.** Each JSON test object becomes a Zig struct literal in a
+     `pub const vectors = [_]Vector{...}` array. Six upstream values survive:
+     the enclosing test group's `publicKey.uncompressed`, and the test's
+     `tcId`, `msg`, `sig`, `result` and `comment`.
+
+  2. **Flattened.** The upstream test-group nesting is discarded — 112 groups
+     (P1363) and 113 groups (DER) collapse into one flat array, with each
+     group's public key repeated onto every row that used it.
+
+  3. **Fields dropped.** Not reproduced at all: the group-level
+     `publicKeyDer`, `publicKeyPem`, `publicKeyJwk`, `type`, `source` and
+     `sha`; the per-test `flags`; and the file-level `algorithm`, `schema`,
+     `numberOfTests`, `header` and `notes`. The `notes` dictionary in
+     particular (13 entries in the P1363 file, 17 in the DER file) is a body
+     of authored prose describing each bug class, and none of it is here.
+
+  4. **`result` collapsed to a boolean.** Upstream's `result` string becomes
+     `should_verify = (result == "valid")`. Measured on 2026-09-06: only
+     `"valid"` and `"invalid"` occur in these two files (P1363 173/68, DER
+     174/310), so nothing is lost here — but the encoding cannot represent
+     upstream's third value, `"acceptable"`.
+
+  5. **21 of 262 P1363 rows omitted.** Rows whose signature is not exactly 64
+     bytes are dropped, because `ecdsaVerify`'s parameter is a `[64]u8` and a
+     wrong-length signature cannot be handed to it at all — rejecting it would
+     measure the type system, not the verifier. The dropped `tcId`s are
+     2, 3, 5, 6, 7, 8, 9, 10, 121, 123, 125, 127, 129, 131, 133, 135, 145,
+     147, 149, 151 and 207. The count is printed into the generated file's
+     header so the omission stays visible rather than reading as full
+     coverage. The DER file drops nothing: there a wrong-length encoding IS
+     the thing under test, since `derToRaw` takes a slice.
+
+  6. **`"` replaced by `'` inside `comment` strings**, so each can be written
+     as a Zig string literal. This affects 7 of the 725 rows, all in the DER
+     file (`tcId` 238, 247, 256, 265, 274, 283, 292); the other 718 comments
+     are byte-identical to upstream.
+
+Both generated files carry a `// Generated by scripts/gen/gen-p256-wycheproof.py`
+line naming the generator and their upstream JSON file in the module doc
+comment, which is where §4(b)'s "prominent notice" lands for a file whose
+entire body is the modification.
+
+Apache-2.0 §4(d): nothing to propagate
+--------------------------------------
+
+§4(d) applies only if the Work "includes a `NOTICE` text file as part of its
+distribution". C2SP/wycheproof does not. Checked 2026-09-06: the GitHub
+contents API for the repository root lists `.github`, `CONTRIBUTING.md`,
+`LICENSE`, `README.md`, `composer.json`, `doc`, `go.mod`, `go.sum`, `schemas`,
+`testvectors.go`, `testvectors_v1`, `tools` and `vectorgen` — no `NOTICE`; and
+`raw.githubusercontent.com/C2SP/wycheproof/main/NOTICE` and `.../NOTICE.txt`
+both return HTTP 404 while `.../LICENSE` returns 200. So §4(d) requires nothing
+here, and this file propagates no upstream NOTICE text because there is none to
+propagate.
+
+Added 2026-10-13: ECDH and further ECDSA vectors
+------------------------------------------------
+
+`src/wycheproof_ecdsa_vectors.zig` and `src/wycheproof_ecdh_vectors.zig`
+reproduce more Wycheproof data, from the same upstream
+(https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/,
+fetched 2026-10-13; sha256 sums in `tools/gen_vectors.py`), under the same
+conditions and the same copyright notice as above:
+
+  - `ecdsa_secp256r1_sha512_test.json` (DER): all 554 rows;
+  - `ecdsa_secp256r1_sha512_p1363_test.json`: 311 of 332 rows;
+  - `ecdsa_secp256r1_sha3_256_test.json` (DER): all 482 rows;
+  - `ecdh_secp256r1_test.json`: 363 of 612 rows.
+
+Data only (keys, messages, signatures, shared secrets, results, test ids); no
+code and no `comment`/`notes` prose. The changes, per Apache-2.0 §4(b), are the
+ones `tools/gen_vectors.py` makes: each test becomes a Zig struct literal
+keeping `tcId`, `msg`, `sig` (ECDSA) or `public`, `private`, `shared` (ECDH)
+and `result` (all three values kept, `acceptable` included), plus the group's
+`publicKey.uncompressed`; P1363 rows whose signature is not 64 bytes are
+omitted (the API's type is `[64]u8`); ECDH `public` is a DER
+SubjectPublicKeyInfo upstream, of which only the rows naming secp256r1 in
+strict DER are kept, stored as the SEC1 point taken out of it (249 rows
+dropped: they test an ASN.1 parser, which this module does not have), and
+`private` is left-padded to 32 bytes or stripped of a leading zero sign byte.
+Each generated file's header names the generator, the upstream file and the
+counts. `src/cavp_vectors.zig` holds NIST CAVP P-256 vectors (a US Government
+work, public domain). The two Wycheproof files carry
+`SPDX-License-Identifier: Apache-2.0`.
+
+Scope of this file
+------------------
+
+This file is about the reproduced Wycheproof vectors and nothing else. The rest
+of the module is zig-libs' own MIT work: the field, group, scalar and ECDSA
+implementation is clean-room from the public NIST P-256 domain parameters, and
+the design reference recorded in `README.md` (OpenSSL's nistz256, also
+Apache-2.0) was read for technique shape only, with no source ported — that
+remains a provenance statement, not a condition, and it stays in `README.md`.
+`src/kat_vectors.zig`'s RFC 6979 Appendix A.2.5 vectors are public IETF
+specification text, not another project's test suite, and are likewise outside
+this file.
+
+The two generated files' `// SPDX-License-Identifier: MIT` header refers to the
+zig-libs-authored scaffolding they contain — the `Vector` struct, the doc
+comments, the generator's output shape. The vector data and the 330 distinct
+`comment` strings are Wycheproof's, and they are Apache-2.0.
+
+
+Apache License 2.0, reproduced in full per §4(a)
+------------------------------------------------
+
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+s2n-bignum (MIT-0, no condition; recorded for provenance only)
+--------------------------------------------------------------
+
+  - `src/s2n_p256_arm64.zig` — variable-base scalar multiplication on
+    aarch64 with Advanced SIMD: AWS s2n-bignum's
+    `arm/p256/p256_montjscalarmul.S` from https://github.com/awslabs/s2n-bignum
+    at commit `67f472f3217d5b734e1e7a05d4cbc1477e7eec38` (read 2026-12-09;
+    SHA-256 `c3c11728f0be39460eac407c7839b888f23b039a2590266d1d848ec473ff32a0`,
+    its macro header `_internal_s2n_bignum_arm.h` SHA-256
+    `12af7a50912e69337e4ab2debce0a09a9b335d197ab36ea234c97ae09d1d5036`).
+    s2n-bignum proves it correct in HOL Light. Offered under
+    `Apache-2.0 OR ISC OR MIT-0`; this module takes the MIT-0 option, which
+    asks nothing of source or binary redistribution. The file keeps the
+    upstream copyright line and SPDX identifier.
+  - `src/s2n_p256_x86.zig` — variable-base scalar multiplication on x86-64
+    with BMI2 and ADX: AWS s2n-bignum's `x86/p256/p256_montjscalarmul.S` from
+    the same repository and commit (read 2026-12-09; SHA-256
+    `bce289d9d3bdf824eca1fd87c938f0ab0b8b4444f52e4616e9b335c6f059699e`,
+    its macro header `include/_internal_s2n_bignum_x86.h` SHA-256
+    `32e93f25e504f9aef6d16250e4eaf0e6214ca00c6312d44d909d6be13a0c249d`),
+    same licence choice (MIT-0). Generated by `tools/port_s2n_p256_x86.py`:
+    macros expanded, function-level directives (symbols, types, sizes, CFI,
+    `endbr64`) dropped, the three `ret`s kept with the main routine reached by
+    `call`, three labels renumbered, the red zone stepped over and the
+    argument registers saved around the body. Every instruction and its
+    order are kept.
+  - The file is generated by `tools/port_s2n_p256_arm64.py`. It expands the
+    macros, drops the function-level directives (BTI note, symbols, types,
+    sizes, CFI), turns the function's own `ret` into a jump past its two local
+    subroutines, renumbers the three local labels and saves the argument
+    registers around the body. Every instruction and its order are kept.
+  - `src/s2n_p256_x86_point.zig` (2026-12-09) — the vartime verify path's
+    point doubling and additions on x86-64 with BMI2 and ADX: AWS s2n-bignum's
+    `x86/p256/p256_montjdouble.S` (SHA-256
+    `6b164f0560f1f1f2c6369fb1f9dbbd71ea8c6c05a355604357c80f2771cc313e`),
+    `x86/p256/p256_montjmixadd.S` (SHA-256
+    `4b919b99781294d32fb6b75d4aa34c7becb7f5f7b16acc542aa07fb7b5f512d9`) and
+    `x86/p256/p256_montjadd.S` (SHA-256
+    `44251144d8cd1e089021f9dd8a699f23ac0d0a423ede9192308dbbadad9b0d6d`) from
+    the same repository and commit, with the same macro header; same licence
+    choice (MIT-0). Generated by `tools/port_s2n_p256_x86_point.py`: macros
+    expanded, function-level directives dropped, each routine's `ret` kept with
+    the routine reached by `call`, the red zone stepped over and the argument
+    registers saved around the body. Every instruction and its order are kept.
+
+
+libsecp256k1 (MIT)
+------------------
+
+  `divsteps62Var` in `src/modinv.zig` (2026-12-09) is a port of
+  `secp256k1_modinv64_divsteps_62_var` from https://github.com/bitcoin-core/secp256k1
+  (`src/modinv64_impl.h`, read at commit `813a75ea98aa5fde3956951114bdab0000e7d66d`):
+  the same steps and constants, written in Zig. Its licence:
+
+    Copyright (c) 2013 Pieter Wuille
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.

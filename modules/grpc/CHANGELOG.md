@@ -1,0 +1,191 @@
+# grpc — changelog
+
+Newest first. See the root [`CHANGELOG.md`](../../CHANGELOG.md) for which
+release tag each entry shipped in, and `CONVENTIONS.md` §8 for the policy.
+
+## Unreleased
+
+- **2026-12-22** — **BREAKING (no-panic sweep):** `frame.encodeInto(out, message)` returns `error{ MessageTooLarge, WrongBufferSize }!void` (was `void`, with an `assert` on the buffer size and an unchecked `@intCast` of the length), and `frame.encodeAlloc` gains `error.MessageTooLarge` (a message over 4 GiB - 1 no longer fits the 4-byte prefix). **BEHAVIOURAL:** `Timeout.fromNanos` / `fromMillis` no longer overflow for a count near `maxInt(u64)` (rounding up is `ns / scale + 1` when there is a remainder); `Timeout.write` clamps a value above `Timeout.max_value` and returns the empty string for a buffer that cannot hold the wire form; `statusToError(.ok)` is `error.Unknown` and `ServerCall.fail(.ok, …)` records `.unknown` (was `unreachable` / an assert); `compression.compress` / `decompress` with `.identity` copy (were an assert); `statusDecodeMessage` / `statusEncodeMessage` fill a too-short `out` with what fits instead of asserting. Tests: the `sweep …` tests in `call.zig`, `status.zig`, `compress.zig`, `frame.zig`, `server_test.zig`. Delta mutation: see SPEC.
+
+- **2026-12-15** — **NO CONSUMER-VISIBLE CHANGE:** whole-module mutation run, 359 of 405 killed, 30 equivalent or unobservable, 16 open; about 30 tests added at the edges of the frame limits, the gzip/zlib trailers, the reserved metadata names, the status-message escaping, the handler pool admission, the deadline checks and the content-type and timeout parsers. No source line of the module changed.
+
+- **2026-11-21** — **Added, with a behaviour change:** gRPC-Web on the server (`application/grpc-web`, `grpc-web-text`, `+subtype`; new `src/web.zig`): the status in a trailer frame, base64 for `-text`. Behaviour change: such a request used to be answered `415`; `grpcContentType` now accepts those content types (and `streamRequest` routes them to the incremental body).
+
+- **2026-11-21** — **Added:** `grpc-status-details-bin` as raw bytes: `ServerCall.setStatusDetails` (sent as a header on a Trailers-Only response, as a trailer otherwise) and `Failure.details` (owned, freed by `Failure.deinit`). The trailer name is now declared with the other status trailers.
+
+- **2026-11-21** — **Added:** call-level interceptors: `grpc.Interceptor` (`before`/`after`) in `Router.interceptors` for the server, `grpc.ClientInterceptor` (`on_start`/`on_finish`) in the client `Options.interceptors`, `grpc.ClientOutgoing`. Defaults (none) change nothing.
+
+- **2026-11-21** — **Added:** `grpc.HandlerPool` (new `src/pool.zig`, over `workerpool`; new dependency) and `Router.pool`: `httpOptions`/`h2ServerOptions` install it as the HTTP/2 dispatcher, so one connection's streams run concurrently on a bounded pool instead of one after another. Default (`pool = null`) unchanged.
+
+- **2026-11-21** — **Added, with a behaviour change:** message compression (`gzip`, `deflate`; `grpc.compression`, new `src/compress.zig`). Request messages are inflated against `max_recv_message_size` while inflating (`RESOURCE_EXHAUSTED` past it, `INTERNAL` for a corrupt stream or checksum); `Server.Options.accept_encodings` and `send_encoding`, `Options.request_encoding` on the client, `Deframer.last_compressed`. Behaviour change: the client now advertises `grpc-accept-encoding: gzip,deflate,identity` (was `identity`) and the server answers with the same list, and a `grpc-encoding: gzip` or `deflate` request that used to be `UNIMPLEMENTED` is now served; a client that must stay identity-only sets `accept_encoding = "identity"`, a server `accept_encodings = .{ .gzip = false, .deflate = false }`. Nothing is compressed unless asked for.
+
+- **2026-11-16** — New: standard `grpc.health.v1.Health` service (`Check`, `Watch`) with the `grpc.Health` status registry (`set`/`remove`/`get`/`shutdown`), `grpc.health.Service(getFn)` and `grpc.health.service_from_context` (new `src/health.zig`).
+- **2026-11-08** — **NO CONSUMER-VISIBLE CHANGE:** the private monotonic OS read behind `Clock.monotonic` (duplicate-code pass) is replaced by the `clock` module: `Clock` is now `clock.Clock` (same fields, `.monotonic`, `now()`; additionally `.coarse` and `since()`). A failed read still gives 0; a negative timespec field now maps to 0 instead of tripping `@intCast`. New dependency: `clock`.
+- **2026-11-08** — **NO CONSUMER-VISIBLE CHANGE:** the hand-written hex-digit switch is replaced by `std.fmt.charToDigit(c, 16)` (same digits accepted, both cases, same results).
+
+- **2026-10-19** — **NO CONSUMER-VISIBLE CHANGE:** Deprecated std names replaced by their Zig 0.17 spellings (`mem.indexOf*` -> `mem.find*`, `fmt.bufPrint` -> `mem.print`, `fmt.allocPrint(a, …)` -> `a.print(…)`, `bufPrintSentinel` -> `mem.printSentinel`, `@intFromEnum` -> `@backingInt`); the old names are aliases, so behaviour is identical.
+
+- **2026-10-18** — Ported to Zig 0.17.0. test/`status` enum and error-set reflection use `field_values` / `error_set.error_names`. No behaviour change.
+- **2026-10-18** — Constant time: `-bin` metadata encode/decode use `b64ct.standard_no_pad` instead of `std.base64` (new dep `b64ct`; padded and unpadded still accepted on receive).
+- **2026-10-18** — Backlog: `-bin` metadata is std base64 (low; pre-tag constant-time sweep).
+- **2026-10-10** — tests: deterministic fuzz driver `GRPC_FUZZ` over the existing harnesses (now generic over their choice source; the driver draws a corpus entry with 0-3 octets damaged, maybe truncated) with an in-suite reach test per harness. Harnesses: `deframerNeverPanics`, `fieldValuesNeverPanic`, `responseShape`. Verdict: 200,000 runs each, ReleaseSafe, clean.
+- **2026-09-15** — **BEHAVIOURAL (new memory cap on receive, on by default):** audit `protobuf`
+  F1, round-2 decision Q4 (cross-module, fixed together with `protobuf` in one commit). Both
+  `Stream(Req, Rep).receive` (client) and `Methods(Req, Rep).Stream.receive` (server) used to
+  call `pb.decode` with bare `protobuf.DecodeOptions{}` — no bound on decode-arena memory, only
+  on wire length (`max_recv_message_size`, checked by `frame.Deframer` before `pb.decode` is
+  even reached). `protobuf` measured a legal message 3.68 MiB on the wire, well inside this
+  module's own 4 MiB default `max_recv_message_size`, driving `pb.decode`'s arena to 501.4 MiB.
+  Both `decode_options` defaults now set `.max_arena_bytes = frame.default_decode_arena_bytes`
+  (new constant, 8× `default_max_recv_message_size` = 32 MiB): generous for any realistic
+  decode, but small enough that the F1 shape hits it at a small fraction of the wire-size limit.
+  A caller that already overrides `decode_options` gets the new default too unless it also
+  overrides `max_arena_bytes`, same as any other option field. `scripts/modtest protobuf` and
+  `scripts/modtest grpc` both green, unchanged pass counts — the new coverage lives in
+  `protobuf`'s own regression test, since the cap is enforced there; this side changes only the
+  default value two call sites pass in.
+
+- **2026-09-07** — Fuzz reach: all three harnesses ran on a single fixed input, and one of
+  them never called the code it names. `adversarial.fuzzDeframerNeverPanics` and
+  `fuzzFieldValuesNeverPanic` opened with `smith.bytes(&buf)` followed by a ranged length
+  draw; a ranged draw reads eight octets as a little-endian u64 and returns the range MINIMUM
+  when fewer than eight remain, and `bytes` had already eaten the seed, so `len` was **0 on
+  every input**. In the deframer harness that `len` bounds the loop that pushes into the
+  deframer, so `push` was **never called at all** — the harness fed the deframer nothing while
+  its name promises "however they are chopped". Its `chunk` was a second casualty: drawn after
+  the bytes, it was always the range minimum **1**, the one chopping that never puts a header
+  boundary anywhere interesting. Both now draw with one `smith.slice(&buf)`, the chunk travels
+  in the seed as a `value(u64)` word, and each has a corpus with a guard pinning measured
+  numbers. Before → after: `fuzzDeframerNeverPanics` 0/11 seeds reaching `push` and 0 messages
+  deframed → 11/11 and 109; `fuzzFieldValuesNeverPanic` 0/20 non-empty with 0 statuses, 0
+  timeouts and 0 binary values resolved → 20/20 with 3, 2 and 6, and 92 octets percent-decoded.
+- **2026-09-07** — `call_test.fuzzResponseShape` moved off scalar `Smith` draws onto
+  `testkit.fuzz.Cursor`. Its corpus was a list of u64 words built by `shapeSeed`, which worked
+  — the words were `& 0x07` so ranged draws survived — but was unreadable: no reviewer could
+  tell which response shape a seed scripts, and no guard could be written against it. The
+  choices now come out of one `smith.slice` as a byte script, so the harness is byte-first and
+  a seed is a reviewable line. ⛔ Writing the guard immediately found a defect in the harness
+  that the u64 corpus had hidden: the per-DATA-frame "keep the whole body" fraction was drawn
+  **inside the `else` branch**, so a cursor read that only happened on one path shifted every
+  later octet — the second DATA frame read the first frame's unused fraction as its own message
+  number and was truncated by an octet meant for something else. Two whole messages scripted,
+  one delivered. Every knob is now read unconditionally. Guard pins 11 of 11 seeds non-empty,
+  4 Trailers-Only decisions, 4 DATA frames and 3 messages deframed.
+
+- **2026-09-06** — **The external anchor moved out of the module and its evidence moved in.**
+  `src/reference_interop.zig` spawned Python `grpcio` from inside `test-grpc` and
+  `@embedFile`d `src/testdata/reference_server.py` / `reference_client.py` into module
+  source. Two things were wrong with that. A `zig-libs` module is standalone Zig with no
+  external dependency, and this one shipped 16 KB of foreign-driving Python to every
+  consumer. Worse, the 13 live tests **skipped loudly** when the interpreter was missing —
+  and a skip is a pass, so on any host without `grpcio` the module's strongest evidence
+  evaporated without a sound.
+
+  The split:
+
+  - `tools/interop.zig` is now a standalone PROGRAM (`zig build interop-grpc`). It spawns
+    `tools/reference_server.py` / `tools/reference_client.py` **from their own path** — no
+    `@embedFile` — compares live in both directions, and is never compiled into `test-grpc`
+    or into `zig build`. `zig build check-interop` compiles it and runs no peer. A missing
+    `grpcio` exits 2 with instructions, never a silent pass.
+  - `zig build interop-grpc -- --capture` records **every byte the reference put on the
+    wire** into `src/testdata/grpcio/*.bin`, with the manifest `src/testdata/grpcio_capture.zig`
+    naming the implementation (`Python grpcio 1.83.0 / protobuf 7.35.1`), the date, the exact
+    command, and what had to be pinned for replay to be deterministic (one connection per
+    forward case so stream ids and the HPACK dynamic table restart; the reference's own
+    `grpc-timeout` rendering; the reverse direction's advertised SETTINGS).
+  - `src/reference_replay.zig` replays it inside the ordinary test lane: pure Zig, no child
+    process, no socket, no foreign source. Both directions are covered — the reference
+    server's bytes parsed by our client, and the reference client's bytes fed to our server
+    through the same `h2_server.serve` entry point the capture ran on. The reverse
+    assertions are checked against `grpcio`'s own readings, captured alongside as
+    `src/testdata/grpcio/reverse_report.txt`, so they are the reference's numbers and not
+    hand-typed ones.
+
+  **Coverage did not shrink.** Every one of the 15 old tests has a replay: 12 forward
+  interactions (the three `grpc-timeout` calls, previously three calls on one connection,
+  are now three recordings — see the note in `tools/interop.zig` on why a recording of
+  sequential calls cannot be replayed on one connection; `multiplex` keeps the
+  several-calls-one-connection coverage), the 28-observation reverse run, and the two frozen
+  byte constants from 2026-08-08. `test-grpc` went from **15 tests of which 13 skipped
+  without `grpcio`** to **119 tests, 0 skipped**, verified on a `PATH` with no `python3`,
+  no `go` and a `HOME` without the virtualenv.
+
+  What replay cannot carry, stated rather than papered over: `grpcio`'s *parser* running on
+  freshly produced bytes. A genuinely NEW divergence in the reverse direction is still only
+  findable by `zig build interop-grpc`, which is now a pre-release check.
+
+  **No API change.** `src/testdata/reference_{client,server}.py` are gone from the module;
+  `zig build interop-grpc` and `zig build check-interop` are new entry points.
+
+- **2026-08-21** — Published `statusParse` and the `grpc-message` percent-codec
+  (`statusDecodeMessage`, `statusDecodeMessageAlloc`, `statusEncodeMessage`,
+  `statusEncodedMessageLen`). They existed and were `pub` inside the module, but the
+  root re-exported only `Status`, `StatusError`, `statusToError`, `statusFromError`
+  and `statusFromHttpStatus` — so a consumer taking `frame.Deframer`'s own invitation
+  to read this envelope from elsewhere (gRPC-Web, a proxy, a capture) could not parse
+  the status trailer without reimplementing the one validation this module calls
+  safety-critical: never letting a leading `+`, whitespace or trailing junk read as
+  `.ok`. Additive; nothing existing changes. Found by writing `example/main.zig` —
+  the first code ever to consume this module from outside.
+
+- **2026-08-13** — **BEHAVIOURAL, not breaking** (server) — response metadata that cannot be
+  written now turns the RPC `INTERNAL` (13) instead of passing as OK. `Call.finish`
+  wrote `initial_md` / `trailing_md` with a bare `catch {}`, so once the
+  response writer's 4 KiB header/trailer copy store ran out, the metadata the
+  handler promised was dropped and the client was told `grpc-status: 0` — a
+  successful RPC that silently lost part of its answer, invisible to both ends.
+  `commitHead` already treats the SAME failure on the SAME `initial_md` as
+  `error.BadMetadata`, so which of two identical failures a client heard about
+  depended only on whether the head had been committed yet. `finish` returns
+  `void` and is the last exit, so the status is the only channel it has, and it
+  now uses it (with `grpc-message: response metadata could not be written`).
+  **What changes for a consumer:** an RPC whose metadata exceeds the writer's
+  copy budget used to report success and now reports INTERNAL; everything
+  inside the budget is unchanged. `grpc-message` itself stays best-effort and
+  is now documented as such — it is optional, and `grpc-status` is already on
+  the wire by the time it is attempted.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** (server) — `handleRequest` no longer calls
+  `ResponseWriter.end()` itself. It did so to beat the per-call arena's
+  `deinit` to the metadata `Call.finish` had just handed `setHeader` /
+  `setTrailer` — the status digits, the percent-encoded `grpc-message`, the
+  trailing metadata — which `http` copies into the writer now, so the arena
+  dying with the frame no longer reaches them. **What changes for a consumer:**
+  the response head (and, on the Trailers-Only path, the whole response) is
+  committed by the serving loop after the handler returns rather than inside
+  it, so a middleware wrapped around the gRPC router can still touch the head.
+  The frames on the wire are unchanged.
+
+- **2026-08-06** — Security audit: five findings fixed (part of the collection-wide
+  audit; the root changelog records no further detail than this). Verified: live
+  bidirectional interop against a real Python `grpcio` server and client.
+- **2026-07-30** — New module: a gRPC **client** over HTTP/2, per the `grpc-over-http2`
+  specification — the layer between the `http` module's multiplexing h2
+  client and the `protobuf` codec, with no code generation (a method is a
+  path, its messages are Zig structs with a `pb_fields` descriptor).
+  Length-Prefixed-Message framing where "several messages in one DATA
+  frame" and "one message across many DATA frames" are both the normal
+  case; Trailers-Only responses detected as such (the common error path,
+  and what hangs a client that only looks for trailers after a body);
+  status 0-16 as one Zig error per code with the percent-encoded
+  `grpc-message` decoded; `-bin` metadata base64-coded in both directions;
+  all four call shapes from one engine. The LPM length is read from the
+  wire, so the invariant is stronger than "check before allocating" — *the
+  declared length never sizes an allocation at all* — and
+  `max_recv_message_size` (4 MiB, gRPC's own default) is enforced the
+  instant the 5-byte header completes. Anchored live on Python `grpcio`:
+  all four shapes, a real Trailers-Only failure, metadata both ways, a
+  deadline the reference reads back, a 256 KiB reply reassembled across
+  DATA frames — which also makes it the first third-party HTTP/2 peer our
+  h2 client has faced. 14 mutations run; three of them (little-endian
+  length, compressed flag misplaced, `-bin` sent raw) stay consistent
+  between our framer and our parser and so survive every self round trip,
+  dying only to the reference. **Client only**: the sibling `http`
+  module's h2 server buffers each request to END_STREAM before dispatch
+  and stages the whole response before framing it, so three of the four
+  call shapes cannot be built on it today (`SPEC.md`).
+
+
+---
+
+[📡 free trading signals — daily picks](https://194-242-56-10.sslip.io/m/gh)

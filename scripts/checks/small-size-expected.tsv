@@ -1,0 +1,17 @@
+# Floors for scripts/checks/small-sizes.sh (CONVENTIONS.md §4.2): module TAB min_gain_bytes TAB note.
+# min_gain = the least a ReleaseSmall size probe must shrink under -Dprofile=small, about half
+# the gain measured when the knob landed (so toolchain drift does not trip it, a dead knob does).
+rsa	54000	2026-10-18: 427536 -> 319128 B (gain 108408) after montint's key-size slot list shrank the DEFAULT 863144 -> 427536 B (2026-10-17: 863144 -> 436768, gain 426376); native ADX/BMI2 x86_64
+ct25519	18000	2026-10-17: 54064 -> 17200 B (gain 36864)
+montint	73000	2026-10-18: 319288 -> 173104 B (gain 146184), knob montint-asm-unroll; native ADX/BMI2 x86_64
+dns	818000	2026-10-31: 1811032 -> 175160 B (gain 1635872), knob dns-doh (no http/TLS); native x86_64
+http	850000	2026-11-28: 2061448 -> 358272 B (gain 1703176), knob http-tls (no tlsserver in a plaintext server); native x86_64
+ssh	77000	2026-10-18: 184720 -> 29440 B (gain 155280; ssh-gex-max-bits alone -> 115160) with montint-asm-unroll; native ADX/BMI2 x86_64
+zipstream	157000	2026-11-02: 512512 -> 197632 B (gain 314880), knob zipstream-builtin-decoders; read-only probe, native x86_64
+tar	3500	2026-11-04: 179568 -> 172036 B text (gain 7532), knob tar-sparse; mips-linux-musl soft-float probe
+regex	56000	2026-11-21: 415264 -> 301960 B (gain 113304), knob regex-unicode (Unicode tables); compile-and-match probe, native x86_64
+zstd	250000	2026-11-21: 1051816 -> 546072 B (gain 505744), knob zstd-all-strategies; native x86_64
+tz	110000	2026-11-21: 378264 -> 157072 B (gain 221192), knob tz-zones=Europe/Prague,America/New_York,UTC (explicit; passed by small-sizes.sh); native x86_64
+p521	90000	2026-11-21: 275248 -> 95024 B (gain 180224), knob p521-base-table; native ADX/BMI2 x86_64
+dataframe	220000	2026-11-21: 1269968 -> 821344 B (gain 448624), knobs dataframe-regex and dataframe-unicode (both explicit, passed by small-sizes.sh); native x86_64
+ed448	168000	2026-11-21: 410416 -> 74544 B (gain 335872), knob ed448-base-comb; keygen + sign probe, native x86_64

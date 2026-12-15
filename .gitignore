@@ -1,0 +1,70 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+.zig-cache/
+zig-out/
+
+# VM test harness (scripts/vm/): images are fetched on demand by
+# scripts/vm/fetch-images.sh and customised by scripts/vm/provision.sh,
+# never committed — the OpenWRT image alone is ~126 MB and would blow up repo
+# size. images/ also holds the *provisioned* (locally derived) guests and the
+# 41 MB OpenWRT ImageBuilder tarball; work/ holds the unpacked ImageBuilder
+# tree (~530 MB) and the cross-compiled test binaries. All of it is
+# reproducible from a fresh clone with `fetch-images.sh && provision.sh`.
+# See scripts/vm/README.md.
+scripts/vm/images/
+scripts/vm/work/
+
+# Zig's package store. It appears in THIS repo's root whenever anything builds
+# a consumer against us through a `.path` dependency — which `example-apps/`
+# would do routinely — and a path dependency copies the whole working tree, so
+# one build left 279 MB in 70k files here. Never committed, always regenerable.
+zig-pkg/
+
+# example-apps/ are standalone consumer projects, each with its own build root,
+# so each grows its own cache, output tree and package store. Listed BEFORE the
+# directory exists on purpose: the last time an untracked build store appeared
+# here it was 70k files and the editor spent minutes indexing them.
+example-apps/*/.zig-cache/
+example-apps/*/zig-out/
+example-apps/*/zig-pkg/
+
+# The Unicode Character Database unitext's table generators read (one set, also the
+# tables regex imports; modules/unitext/tools/ucd_gen/fetch.sh): re-fetchable.
+modules/unitext/tools/ucd_gen/data/
+
+# Python bytecode from scripts/*.py
+__pycache__/
+*.pyc
+.stamps.local.tsv
+# stamps_record writes through a temp file beside it; an interrupted run leaves one
+.stamps.local.tsv.*
+.ci-stamps.tsv
+
+# Cargo build trees of Rust reference sides under modules/*/tools/ (benches, vector generators)
+modules/*/tools/*/target/
+# Foreign sources a benchmark side fetches at pinned tags (modules/trie/tools/cpp_bench/build.sh).
+tools/trie-cpp-vendor/
+
+# PostgreSQL checkout of modules/pg/tools/libpq-bump.sh (shallow, blobless, sparse; re-fetchable).
+# Outside modules/: check-copyleft walks every shipped module dir, ignored files too.
+tools/pg-upstream/
+
+# Silesia corpus for the zstd bench (downloaded, not reproducible by a rebuild).
+# Outside modules/: check-copyleft walks every shipped module dir, ignored files too.
+tools/zstd-silesia/
+
+# Foreign test suite fetched by modules/xml/tools/xmlconf_fetch.sh (sha256-pinned; never committed or redistributed).
+modules/xml/tools/xmlconf-suite/
+tools/arrow-venv/
+
+# Bitcoin Core script_assets_test.json fetched by modules/bitcoinscript/tools/script_assets_fetch.sh (sha256-pinned, 9 MB).
+# Outside modules/: check-copyleft reads every file of a shipped module dir, ignored ones too.
+tools/script-assets/
+
+# Third-party live interop peers fetched and built from release tarballs, kept
+# outside modules/ so the repository's licence and catalogue checks (which walk
+# the file system) never see foreign source. dtls-mbedtls/ is Mbed TLS,
+# fetched, sha256-checked and built by modules/dtls/tools/mbedtls.sh.
+/.interop-peers/
+
+# The CLDR and UCD files collate's generator and oracle read (modules/collate/tools/cldr_gen/fetch.sh): re-fetchable.
+modules/collate/tools/cldr_gen/data/

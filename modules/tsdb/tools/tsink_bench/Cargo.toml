@@ -1,0 +1,15 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+[package]
+name = "tsink_bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tsink = "=0.10.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[workspace]

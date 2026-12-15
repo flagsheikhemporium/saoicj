@@ -1,0 +1,646 @@
+#!/usr/bin/env bash
+# Run ONE module's test lane with everything -- producer AND reader -- inside a
+# single capped cgroup, and print a bounded tail of the output.
+#
+#     scripts/modtest yaml                    # zig build test-yaml
+#     scripts/modtest yaml -Doptimize=ReleaseFast
+#     scripts/modtest --file probe.zig        # one-off `zig test FILE` (mutants)
+#     scripts/modtest --file probe.zig -OReleaseFast
+#     LINES=200 scripts/modtest yaml          # show more of the tail
+#     scripts/modtest yaml --fuzz             # coverage-guided fuzz, see FUZZ MODE
+#     scripts/modtest yaml --fuzz=200K        # ... with an explicit per-harness budget
+#     ZIGLIBS_FUZZ_REACH=decode.zig:611 scripts/modtest protobuf --fuzz=50K
+#     scripts/modtest yaml --fresh            # run even if the run step is cached
+#     YAML_FUZZ=200000 scripts/modtest yaml   # a *_FUZZ* variable implies --fresh
+#     scripts/modtest yaml --llvm             # official Zig, see COMPILER
+#
+# ── COMPILER ───────────────────────────────────────────────────────────────────
+#
+# A plain lane runs with the local `zig-fast` when it is installed and
+# `scripts/lib/dev-zig` finds it fit for the module; the `── modtest` line says
+# which compiler ran. Official Zig with LLVM runs everything else: `--llvm`, an
+# optimize mode or a target on the command line, a *_FUZZ* variable, --fuzz,
+# --file. A RED TEST under zig-fast is repeated with --llvm before anybody hunts
+# a bug: a difference between the two is a compiler defect, not the module's.
+#
+# ⛔ A cached run step ran nothing. Its key holds neither inherited environment
+# variables nor the namespace, so a driver variable alone never reached the test
+# binary (2026-11-03). A lane served from cache says so after the tail.
+#
+# Why this exists, and why `scripts/lib/capped zig build test-<m> | tail -20` is NOT
+# the same thing:
+#
+#   `capped` puts the COMMAND in a memory-capped transient scope. A reader on
+#   the other side of a pipe is not in that scope -- it is a child of the
+#   caller's shell, which under an IDE is the EDITOR's own cgroup. So the cap
+#   bounds the half that was never the problem.
+#
+#   2026-09-10, measured. An agent hand-built a MUTANT of one module file and
+#   ran it the only way it had, which was neither a lane nor capped:
+#       $ZIG test /tmp/.../mac_mutant.zig 2>&1 | tail -20
+#   83 seconds later `tail` reached 19.4 GB of anonymous memory in about 110 seconds. The kernel
+#   fired a GLOBAL oom-kill (31 GB of RAM, 512 MB of swap), killed `tail`, and
+#   because that task lived inside `app-code-*.scope`, systemd tore the whole
+#   VS Code scope down with it: "Failed with result 'oom-kill'", 20.2 G memory
+#   peak. The editor died; the capped `zig` process was never even close to its
+#   limit. `tail -N` is only bounded when the producer emits newlines -- one
+#   unterminated line, or a runaway test that never stops writing, and `tail`
+#   holds all of it in RAM. Two failures stacked: a bare `zig test` outside the
+#   cap (the 15.4 GB desktop-killer shape `capped` exists for), and a reader the
+#   cap could not have covered anyway. `--file` mode below closes the first by
+#   giving one-file probes a lane of their own -- a rule agents cannot follow
+#   without a tool is a rule that gets bypassed.
+#
+#   ⛔ And put the probe file in `.zig-cache/probe/`, not in a scratch directory
+#   under `/tmp`: /tmp is tmpfs, so a mutant that writes without bound fills RAM
+#   whether or not anything reads it.
+#
+# So: no pipe into an accumulating reader, ever. Output is redirected to a file
+# on DISK (`.zig-cache/modtest/`, droppable scratch -- never `/tmp`, which is
+# tmpfs, i.e. RAM), the whole pipeline runs inside ONE capped scope, and the
+# byte budget for the log is enforced by `head -c`, which is O(1) in memory.
+#
+# Knobs (all optional):
+#   ZIGLIBS_MEM_MAX      cgroup cap for the whole lane          (default 4G)
+#   ZIGLIBS_MODTEST_LOG_MAX   byte budget for the log           (default 256M)
+#   NICE                 niceness                               (default 15)
+#   JOBS                 zig build -j                           (default 2)
+#   LINES                lines of tail printed on success       (default 40)
+#   ZIGLIBS_MODTEST_TIMEOUT   wall-clock limit: 900s for a lane, 120s for --file,
+#                             600s for --fuzz
+#   ZIGLIBS_FUZZ_ITERS   per-harness budget for a bare --fuzz   (default 50000)
+#   ZIGLIBS_FUZZ_REACH   comma-separated `file.zig:LINE[-LINE]` that the fuzz run
+#                        must have EXECUTED; a miss fails the run (exit 13)
+#
+# The 4G default is deliberately lower than `capped`'s 12G: this runner is for
+# the fix campaign, where up to four agents run lanes at once on a desktop the
+# user is sitting at. 4 x 4G leaves the editor and browser their half of RAM.
+# A full `zig build test` across EVERY module peaks at 4.1 GiB, so 4G is ample
+# for one module and still an order of magnitude under a runaway.
+#
+# ── FUZZ MODE ──────────────────────────────────────────────────────────────────
+#
+#   scripts/modtest <m> --fuzz[=N[K|M|G]] [zig build args...]
+#
+# Runs `zig build test-<m> --release=safe --fuzz=N` under the same cap, byte
+# budget, watchdog and cgroup sweep as a lane, then gives a VERDICT that does not
+# rest on zig's exit code. Everything below was read out of the 0.16.0 build
+# runner and fuzzer, not assumed:
+#
+#   * `--fuzz=N` is LIMITED mode: N iterations PER FUZZ TEST (lib/fuzzer.zig
+#     keeps a per-test `limit`), one fuzzing process per test executable
+#     (Step/Run.zig: `.limit => 1`), and NO web server -- only bare `--fuzz`
+#     (forever) implies `--webui` (build_runner.zig). So a bare `--fuzz` given to
+#     modtest is turned into `--fuzz=$ZIGLIBS_FUZZ_ITERS`, never passed through,
+#     and `--webui`/`--watch` are refused: a run that never ends and opens a
+#     port is not a measurement.
+#   * `--release=safe` is added unless the caller names an optimize mode:
+#     fuzz-mode rebuilds do not compile in Debug for many modules on 0.16.0
+#     (`test_runner.zig:566`, `*builtin.StackTrace` vs `*debug.StackTrace`).
+#   * ⛔ zig EXITS 0 WHEN A FUZZ TEST CRASHES: build_runner.zig freezes
+#     `failure_count` before the fuzzer starts, and Fuzz.zig:fuzzWorkerRun
+#     swallows the MakeFailed. Measured and written up in scripts/fuzz-sweep.sh.
+#     So a crash is recognised from two signals, either of which is enough:
+#     Run.zig's `test '<name>' <term>; input saved to '.zig-cache/f/crash'`
+#     line, and `.zig-cache/f/crash` itself changing (stat before/after).
+#   * ⛔ The FUZZING REPORT prints one block per test EXECUTABLE and names only
+#     its FIRST fuzz test (`fuzz_tests.items[0]`), with `Runs` summed over all of
+#     them. A module with three harnesses therefore looks like one harness ran.
+#     The iteration count used here comes instead from the coverage map the
+#     fuzzed process itself updates, `.zig-cache/v/<pc digest>` -- snapshotted
+#     before and read after by scripts/lib/fuzz-coverage.py -- which also survives a
+#     run that was killed before any report was printed.
+#   * The same map's seen-PC bits, resolved with `addr2line -i` against the
+#     executable whose `__sancov_pcs1` section IS that map's PC list, give
+#     per-source-file coverage for `modules/<m>/src/` and answer
+#     ZIGLIBS_FUZZ_REACH: "did the fuzzer execute this line", HIT/MISS/NO-PC.
+#   * A worker's stderr is only kept when it crashes (Run.zig merges it into
+#     the step result on a non-zero exit), so `std.debug.print` counters inside
+#     a harness never reach the log of a clean run. Reach is the replacement.
+#   * One fuzz run per MACHINE (flock on $XDG_RUNTIME_DIR/zig-libs-modtest-fuzz.lock):
+#     the user sits at this desktop, and two fuzzers on one corpus panic with
+#     "corpus ... in use by another fuzzer", which reads like a finding.
+#
+# Verdict and exit code (the ladder is ordered by what it can prove):
+#   FINDING        10  crash seen; input copied to .zig-cache/modtest/<m>.fuzz-crash
+#   HANG          124  the wall-clock limit expired
+#   NEVER-FUZZED   11  no coverage map advanced: zero iterations is not clean
+#   FAILED         rc  zig failed (compile error, ordinary test failure)
+#   INSTRUMENT     14  the coverage reader itself failed
+#   INCOMPLETE     12  fewer runs than 90% of harnesses x N
+#   REACH-MISS     13  a ZIGLIBS_FUZZ_REACH line was not executed (or has no PC)
+#   clean           0
+#
+# Self-checked when this mode was added (2026-09-15), details in scripts/README.md:
+# a netconf harness mutated to `return error.PlantedFuzzFinding` on
+# `input[0] == 0xDE` was FOUND after 77 562 runs (exit 10) while zig itself
+# exited 0; a `-Dtest-filter` that selects no fuzz test came back NEVER-FUZZED
+# (exit 11, 0 maps advanced); and `fn:Decoded(conformance.Drops)`, a same-shaped
+# instantiation the protobuf harness never selects, came back MISS while its
+# five selectable siblings came back HIT.
+# ⚠ ReleaseSafe gives many lines no PC of their own (a switch arm, a call):
+# reach them by `fn:` name, and read NO-PC as "cannot see", not "not run".
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+if [[ $# -eq 0 ]]; then
+    echo "usage: scripts/modtest MODULE [zig build args...]" >&2
+    echo "       scripts/modtest MODULE --fuzz[=N[K|M|G]] [zig build args...]" >&2
+    echo "       scripts/modtest --file PATH.zig [zig test args...]" >&2
+    exit 2
+fi
+
+mode=lane
+if [[ "$1" == "--file" ]]; then
+    mode=file
+    shift
+    [[ $# -ge 1 ]] || { echo "modtest --file needs a path" >&2; exit 2; }
+    probe="$1"
+    module="$(basename "${probe%.zig}")"
+else
+    module="$1"
+    probe=""
+fi
+shift
+
+# Split the caller's args into the fuzz request and what goes to zig. "$@" is
+# left untouched: the re-exec below hands it over verbatim and the inner run
+# parses it again.
+fuzz=""
+has_opt=0
+has_filter=0
+fresh=0
+llvm=0
+build_args=()
+for a in "$@"; do
+    case "$a" in
+        --fuzz)   fuzz="${ZIGLIBS_FUZZ_ITERS:-50000}" ;;
+        --fuzz=*) fuzz="${a#--fuzz=}" ;;
+        --fresh)
+            [[ "$mode" == lane ]] || { echo "⛔ --fresh needs a build lane; \`zig test FILE\` has no run cache." >&2; exit 2; }
+            fresh=1 ;;
+        --llvm)
+            [[ "$mode" == lane ]] || { echo "⛔ --llvm needs a build lane; --file always uses official Zig." >&2; exit 2; }
+            llvm=1 ;;
+        --webui|--webui=*|--watch)
+            echo "⛔ modtest refuses $a: it turns a bounded run into a server that never exits." >&2
+            exit 2 ;;
+        *)
+            [[ "$a" == -Doptimize=* || "$a" == --release* ]] && has_opt=1
+            [[ "$a" == -Dtest-filter=* ]] && has_filter=1
+            [[ "$a" == -Dtarget=* || "$a" == -Dselfhosted* ]] && llvm=1
+            build_args+=("$a") ;;
+    esac
+done
+fuzz_iters=0
+if [[ -n "$fuzz" ]]; then
+    [[ "$mode" == lane ]] || { echo "⛔ --fuzz needs a build lane; \`zig test FILE\` cannot fuzz." >&2; exit 2; }
+    if [[ ! "$fuzz" =~ ^([1-9][0-9]*)([KMG]?)$ ]]; then
+        echo "⛔ --fuzz=$fuzz: expected a positive count, optionally suffixed K, M or G." >&2
+        exit 2
+    fi
+    case "${BASH_REMATCH[2]}" in
+        K) fuzz_iters=$((BASH_REMATCH[1] * 1000)) ;;
+        M) fuzz_iters=$((BASH_REMATCH[1] * 1000000)) ;;
+        G) fuzz_iters=$((BASH_REMATCH[1] * 1000000000)) ;;
+        *) fuzz_iters=${BASH_REMATCH[1]} ;;
+    esac
+    mode=fuzz
+fi
+
+log_dir="$REPO_ROOT/.zig-cache/modtest"
+mkdir -p "$log_dir"
+log="$log_dir/$module.log"
+[[ "$mode" == fuzz ]] && log="$log_dir/$module.fuzz.log"
+
+# ⛔ One lane per module at a time. Two concurrent runs of the same module write
+# the same log and clobber each other's result -- measured 2026-09-10, an agent
+# lost a measurement twice that way and could not tell which run it was reading.
+# `flock -n` on the log makes the second one say so instead of racing. A fuzz
+# run takes the SAME per-module lock as a lane: both write the module's build
+# cache entries.
+# ⛔⛔ The braces are load-bearing. `exec 9>>"$log.lock" 2>/dev/null` does NOT
+# redirect stderr "for this exec" -- an `exec` with redirections and no command
+# applies them to THE SHELL, permanently. Written that way (as it was from
+# 2026-09-10 morning until it was caught that evening) every ⛔ this script
+# prints -- TIMED OUT, the byte budget, the stray sweep, this very lock message
+# -- went to /dev/null for the whole run. The tool's alarms were mute and its
+# exit codes were the only thing left saying anything. Wrapping in a group
+# scopes the redirect to the group and leaves the shell's own stderr alone.
+{ exec 9>>"$log_dir/$module.log.lock"; } 2>/dev/null || true
+if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
+    echo "⛔ modtest $module is already running (log $log). Wait for it or use a different module." >&2
+    exit 2
+fi
+if [[ "$mode" == fuzz ]]; then
+    fuzz_lock="${XDG_RUNTIME_DIR:-/tmp}/zig-libs-modtest-fuzz.lock"
+    { exec 8>>"$fuzz_lock"; } 2>/dev/null || true
+    if command -v flock >/dev/null 2>&1 && ! flock -n 8; then
+        echo "⛔ another \`modtest --fuzz\` is running on this machine (lock $fuzz_lock). One at a time." >&2
+        exit 2
+    fi
+fi
+
+: "${ZIGLIBS_MEM_MAX:=4G}"
+: "${ZIGLIBS_MODTEST_LOG_MAX:=256M}"
+: "${NICE:=15}"
+: "${JOBS:=2}"
+: "${LINES:=40}"
+export ZIGLIBS_MEM_MAX
+
+# Everything inside ONE scope: the build, the byte-budget filter, the redirect.
+# The script re-execs ITSELF inside the scope rather than handing systemd a
+# shell one-liner: `systemd-run` expands `${...}` in the command it is given, so
+# a `${PIPESTATUS[0]}` written there dies as "invalid environment variable name"
+# before bash ever sees it.
+if [[ -z "${_ZL_MODTEST_INNER:-}" ]]; then
+    export _ZL_MODTEST_INNER=1
+    if [[ "$mode" == file ]]; then
+        exec "$SCRIPT_DIR/lib/capped" nice -n "$NICE" "$0" --file "$probe" "$@"
+    fi
+    exec "$SCRIPT_DIR/lib/capped" nice -n "$NICE" "$0" "$module" "$@"
+fi
+
+# ⛔⛔ TWO separate holes, both measured 2026-09-10, both from one incident.
+#
+# (1) `timeout` kills the process it STARTED, and that is not the process that
+#     loops. A `yaml` test binary spawned by a lane in worktree `c` outlived its
+#     build by 2 h 52 min at 99.5% of one core, 532 MB RSS, zero bytes read or
+#     written -- the shape no memory cap and no byte budget can see. Its parent
+#     had been reaped, so it showed up reparented to `systemd --user`; and a
+#     `systemd-run --scope` lives as long as ANY task in it, so the scope never
+#     tore down either. The cap kept applying to a process nobody waited for.
+#
+# (2) Worse, and why a reaper AFTER the pipeline is not enough: the stray
+#     inherits the pipe's write end, so `head` never sees EOF and the pipeline
+#     never returns. Reproduced deliberately with a forked probe -- `zig test`
+#     was killed at the 120s limit, `head -c 256M` was still blocked 7 minutes
+#     later, and killing the stray by hand let the pipeline finish instantly.
+#     The wait itself has to be bounded, not just the command.
+#
+# So: a watchdog sweeps our own cgroup once the limit is past. Sweeping the
+# CGROUP rather than the process group is what makes it work regardless of who
+# reparented the stray. A fuzz run needs this more than a lane: the build runner
+# forks the fuzzing test process, which is exactly the child `timeout` misses.
+
+# Seconds from ZIGLIBS_MODTEST_TIMEOUT ("900s", "15m", or a bare number).
+timeout_seconds() {
+    local t="${1:-}" n unit
+    n="${t%[smhd]}"
+    unit="${t#$n}"
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo 900; return; }
+    case "$unit" in
+        m) echo $((n * 60)) ;;
+        h) echo $((n * 3600)) ;;
+        d) echo $((n * 86400)) ;;
+        *) echo "$n" ;;
+    esac
+}
+
+# Kill every task in our own cgroup except the PIDs named. Returns the count.
+reap_cgroup() {
+    local -a keep=("$@")
+    local cg procs pid k skip
+    cg=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup 2>/dev/null)
+    procs="/sys/fs/cgroup${cg}/cgroup.procs"
+    [[ -n "$cg" && -r "$procs" ]] || return 0
+
+    local -a strays=()
+    while read -r pid; do
+        [[ -z "$pid" ]] && continue
+        skip=
+        for k in "${keep[@]}"; do [[ "$pid" == "$k" ]] && skip=1 && break; done
+        [[ -n "$skip" ]] && continue
+        kill -0 "$pid" 2>/dev/null || continue
+        strays+=("$pid")
+    done < "$procs"
+    [[ ${#strays[@]} -eq 0 ]] && return 0
+
+    for pid in "${strays[@]}"; do
+        echo "   stray: $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-100)" >&2
+    done
+    kill -TERM "${strays[@]}" 2>/dev/null
+    sleep 2
+    for pid in "${strays[@]}"; do
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+    done
+    return "${#strays[@]}"
+}
+
+set -o pipefail
+
+case "$mode" in
+    file) timeout_spec="${ZIGLIBS_MODTEST_TIMEOUT:-120s}" ;;
+    fuzz) timeout_spec="${ZIGLIBS_MODTEST_TIMEOUT:-600s}" ;;
+    *)    timeout_spec="${ZIGLIBS_MODTEST_TIMEOUT:-900s}" ;;
+esac
+
+# Watchdog: once the limit plus a grace period is past, sweep the cgroup. This
+# is what unblocks `head` when a stray is holding the pipe open -- see (2) above.
+limit_s=$(timeout_seconds "$timeout_spec")
+(
+    sleep $((limit_s + 30))
+    # ⚠ Mark BEFORE sweeping, not after. Killing the pipeline lets the main
+    # script race ahead and `kill` this watchdog during reap_cgroup's own
+    # TERM-then-KILL grace period, so a marker written afterwards never lands
+    # and the warning is silently lost -- measured while building this.
+    echo "swept" > "$log.swept"
+    echo "⛔ modtest $module: limit ${limit_s}s elapsed and the lane is still up — sweeping the cgroup." >&2
+    reap_cgroup "$$" "$BASHPID"
+) &
+watchdog=$!
+
+compiler=zig
+cache_dir="$REPO_ROOT/.zig-cache"
+crash_file="$cache_dir/f/crash"
+# nanosecond mtime + size + inode: no one-second window for a crash to hide in.
+crash_stamp() { stat -c '%y:%s:%i' "$crash_file" 2>/dev/null || echo none; }
+
+if [[ "$mode" == file ]]; then
+    # One file, one binary, same cap and same byte budget, plus a wall-clock
+    # limit -- a mutant that loops forever prints forever, and a byte budget
+    # alone only bounds how much of it we KEEP, not how long it runs.
+    # (`--test-timeout` is a `zig build` flag; `zig test` rejects it.)
+    # ⭐ A probe that needs OTHER modules must declare its own root module, and
+    # `zig test` refuses "main module provided both by -Mroot=... and by
+    # positional argument". So when the caller passes -Mroot=, hand the probe
+    # over only through their own module graph. Measured 2026-09-11: without
+    # this, `bip340` F2 could not be given a RED at all inside modtest, and the
+    # finding sat in the deferred ledger as "blocked on the environment" when it
+    # was really blocked on this line.
+    #
+    #   scripts/modtest --file p.zig --dep bip340 -Mroot=p.zig -Mbip340=modules/bip340/src/root.zig
+    probe_arg=("$probe")
+    for a in "$@"; do
+        [[ "$a" == -Mroot=* ]] && probe_arg=() && break
+    done
+    timeout "$timeout_spec" \
+        zig test ${probe_arg[@]+"${probe_arg[@]}"} "$@" 2>&1 \
+        | head -c "$ZIGLIBS_MODTEST_LOG_MAX" > "$log"
+elif [[ "$mode" == fuzz ]]; then
+    fuzz_py="$SCRIPT_DIR/lib/fuzz-coverage.py"
+    snap="$log_dir/$module.fuzz-before.json"
+    kv="$log_dir/$module.fuzz.kv"
+    rm -f "$kv" "$log_dir/$module.fuzz-crash"
+    snap_rc=0
+    python3 "$fuzz_py" snapshot "$cache_dir" "$snap" || snap_rc=$?
+    crash_before=$(crash_stamp)
+    opt_args=()
+    [[ "$has_opt" == 0 ]] && opt_args=(--release=safe)
+    fuzz_start=$(date +%s)
+    timeout "$timeout_spec" \
+        zig build "test-$module" -j"$JOBS" --summary all \
+            ${opt_args[@]+"${opt_args[@]}"} ${build_args[@]+"${build_args[@]}"} \
+            --fuzz="$fuzz" 2>&1 \
+        | head -c "$ZIGLIBS_MODTEST_LOG_MAX" > "$log"
+else
+    # Wall-clock limit on the lane too, not just on `--file`. Measured
+    # 2026-09-10: a ReleaseFast `test-dnssec` sat at 99% of one core with a
+    # flat 3.2 MB RSS for 53 minutes -- an infinite loop, which no memory cap
+    # and no byte budget can see, because it neither allocates nor prints.
+    # A lane that hits this is a finding, and the exit code says so (124).
+    #
+    # A `.loopback` module (build.zig `module_list`) runs the way its lane does:
+    # in a private network namespace, `scripts/lib/netns-run`, so a fix is not
+    # proved against the host's conntrack and firewall and then run elsewhere.
+    netns_run=()
+    if grep -Eq "\.name = \"$module\".*\.loopback = true" "$REPO_ROOT/build.zig"; then
+        if "$SCRIPT_DIR/lib/netns-run" --probe >/dev/null 2>&1; then
+            netns_run=("$SCRIPT_DIR/lib/netns-run")
+        else
+            echo "note: scripts/lib/netns-run unavailable -- $module runs on the host's loopback" >&2
+        fi
+    fi
+    # A driver variable is read by the test binary and is not in the run step's
+    # cache key: without this it passes from cache and runs nothing. modtest's own
+    # ZIGLIBS_FUZZ_* knobs belong to --fuzz and do not count.
+    fresh_vars=$(compgen -e | grep -E '_FUZZ' | grep -Ev '^ZIGLIBS_FUZZ_' | paste -sd' ' -)
+    [[ -n "$fresh_vars" ]] && fresh=1
+    fresh_args=()
+    if [[ "$fresh" == 1 ]]; then
+        fresh_args=(-Dfresh-run)
+        echo "note: fresh run, cache ignored${fresh_vars:+ ($fresh_vars)}" >&2
+    fi
+    compiler_args=()
+    if [[ "$llvm" == 0 && "$has_opt" == 0 && -z "$fresh_vars" ]]; then
+        IFS=$'\t' read -r compiler _ < <("$SCRIPT_DIR/lib/dev-zig" "$module")
+    fi
+    # A cache of its own: the two compilers never read each other's entries.
+    [[ "$compiler" == zig-fast ]] && compiler_args=(-Dselfhosted=true --error-style report --cache-dir "$cache_dir/fast")
+    timeout "$timeout_spec" \
+        ${netns_run[@]+"${netns_run[@]}"} "$compiler" build "test-$module" -j"$JOBS" --summary all \
+            ${compiler_args[@]+"${compiler_args[@]}"} \
+            ${fresh_args[@]+"${fresh_args[@]}"} ${build_args[@]+"${build_args[@]}"} 2>&1 \
+        | head -c "$ZIGLIBS_MODTEST_LOG_MAX" > "$log"
+fi
+# pipefail makes this the BUILD's status, not `head`'s -- a truncated log must
+# not read as a green build.
+rc=$?
+
+# If the watchdog already fired, let it FINISH its own sweep rather than killing
+# it mid-flight -- otherwise its TERM-then-KILL grace `sleep` is still alive when
+# the second sweep runs and gets reported as a stray, which is noise on top of a
+# real warning.
+if [[ -f "$log.swept" ]]; then
+    wait "$watchdog" 2>/dev/null
+else
+    # ⛔ Kill the watchdog's CHILDREN first. `kill $watchdog` ends the subshell
+    # but not the `sleep` it is blocked in -- that sleep is reparented, stays in
+    # the cgroup, and the sweep below then reports it as a stray on EVERY run.
+    # A false alarm on every run is worse than no alarm: it teaches the reader
+    # to ignore the real one. (Reported by a fixer agent 2026-09-11 as
+    # "stray: sleep 930" on all eight of its lanes.)
+    kids=$(ps -o pid= --ppid "$watchdog" 2>/dev/null || true)
+    # shellcheck disable=SC2086
+    [[ -n "$kids" ]] && kill $kids 2>/dev/null
+    kill "$watchdog" 2>/dev/null
+    wait "$watchdog" 2>/dev/null
+fi
+
+# Second sweep, for the ordinary case: the lane finished on its own but left
+# something behind. `head` has already exited here, so nothing is blocked --
+# this is purely about not leaking a spinning process onto the user's desktop.
+strays_found=0
+reap_cgroup "$$" || strays_found=$?
+
+swept=0
+if [[ -f "$log.swept" ]]; then swept=1; rm -f "$log.swept"; fi
+
+
+bytes=$(stat -c %s "$log" 2>/dev/null || echo 0)
+budget=$(numfmt --from=iec "$ZIGLIBS_MODTEST_LOG_MAX" 2>/dev/null || echo 0)
+
+final_rc=$rc
+# ⛔ A PASSING TEST THAT WRITES TO STDERR FAILS EVERY FULL CI LANE (2026-11-09).
+# The lanes (scripts/lib/test-lib.sh) treat "exit 0 with stderr" as a failure;
+# this script merges stderr into the log, so seven dataframe oracle replays that
+# printed "oracle2X: N cases replayed" passed here wave after wave and turned
+# three `modules [rest]` lanes of full CI 42636995236 red. The build runner
+# prints a passing step's stderr BEFORE "Build Summary:", and with nothing on
+# stderr a green build prints nothing there, so anything before that line is
+# it. Only a lane: --fuzz narrates on purpose, a --file probe has no runner.
+stderr_on_success=""
+if [[ "$mode" == lane && "$rc" == 0 ]]; then
+    # zig-fast's report has no summary tree; its closing lines start like this.
+    # A run with a `<X>_FUZZ*` variable set drives the deterministic fuzz
+    # harness (modules/testkit/src/fuzz_driver.zig), which narrates on stderr
+    # because stdout is the test runner's protocol channel. Its progress and
+    # verdict-OK lines are dropped here. A FAIL/HANG/panic ends in a non-zero
+    # exit (rc != 0 never reaches this block) and any OTHER stray print is
+    # still reported.
+    fuzz_env=0
+    [[ -n "$(compgen -e | grep -E '^[A-Z0-9_]+_FUZZ[A-Z_]*$')" ]] && fuzz_env=1
+    stderr_on_success=$(awk -v fz="$fuzz_env" '
+        /^(Build Summary:|PASS: |NO TEST RAN: |WARNING: 0 tests matched|note: [0-9]+ of [0-9]+ passing test runs)/ { exit }
+        fz == 1 && /^(runs [^ ]+ [0-9]+ of [0-9]+ \(|DONE [^ ]+ runs=[0-9]+ in |REACH [^ ]+ [^ ]+=[0-9]+$|REPLAY [^ ]+ ok|SHRINK [^ ]+ seed=[0-9]+ passes: nothing|test-[^ ]+$|\+- run test [^ ]+ stderr$|failed command: |$)/ { next }
+        { print }' "$log" 2>/dev/null | head -n 20)
+    [[ -n "$stderr_on_success" ]] && final_rc=1
+fi
+# ⛔ A TEST FILE NOBODY REFERENCES PASSES HERE AND FAILS THE FULL LANE (2026-12-13).
+# Zig collects tests only from analysed files; a new test file that `root.zig`
+# re-exports but does not name in its `test {}` block runs nothing, and the
+# pass count looks fine (enip: eleven replay and regression tests, reported as
+# green twice). scripts/test.sh has this check, but only in the lanes that run
+# a module's tests, which nobody runs locally. Same script, same log, no second
+# run. Not with a filter (a subset is the point) and not for a cached run step
+# (it prints no count).
+dark_tests=""
+counts="$log"
+if [[ "$compiler" == zig-fast ]]; then
+    # The verdict line in the words of the summary tree, for the checks below:
+    # `PASS: 4/4 steps ok; tests: 38 passed, 3 skipped; 1.2s`.
+    counts="$log.counts"
+    sed -nE 's/^PASS: .*; tests: ([0-9]+) passed(, ([0-9]+) skipped)?;.*$/\1 \3/p' "$log" | while read -r pass skip; do
+        printf 'test-%s success\n+- run test %s %d pass %d skipped (%d total)\n' "$module" "$module" "$pass" "${skip:-0}" $((pass + ${skip:-0}))
+    done > "$counts"
+fi
+if [[ "$mode" == lane && "$rc" == 0 && "$has_filter" == 0 ]] && grep -aqE "run test .*\([0-9]+ total\)" "$counts" 2>/dev/null; then
+    dark_tests=$("$REPO_ROOT/scripts/lib/dark-tests.sh" --summary "$counts" "$module" 2>&1) && dark_tests="" || final_rc=1
+fi
+fuzz_block=""
+if [[ "$mode" == fuzz ]]; then
+    # Read the maps only now: the sweep above has stopped anything that could
+    # still be writing to them.
+    summary="$log_dir/$module.fuzz.summary"
+    py_rc=$snap_rc
+    if [[ "$snap_rc" == 0 ]]; then
+        python3 "$fuzz_py" report "$cache_dir" "$snap" "$module" "$kv" "${ZIGLIBS_FUZZ_REACH:-}" \
+            > "$summary" 2>&1 || py_rc=$?
+    else
+        echo "⛔ coverage snapshot failed (exit $snap_rc) — no iteration count can be trusted" > "$summary"
+    fi
+    runs_delta=0 maps=0 reach_items=0 reach_miss=0
+    if [[ -f "$kv" ]]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                runs_delta|maps|reach_items|reach_miss) [[ "$v" =~ ^[0-9]+$ ]] && printf -v "$k" '%s' "$v" ;;
+            esac
+        done < "$kv"
+    fi
+
+    # The number of harnesses the budget applies to. Comment-stripped, because
+    # this repo quotes `testing.fuzz(` in prose (scripts/fuzz-sweep.sh found the
+    # miscount). Under -Dtest-filter the selected subset is unknown, so the
+    # floor falls back to one harness -- weaker, and said so.
+    nh=$(find "$REPO_ROOT/modules/$module/src" -name '*.zig' -exec cat {} + 2>/dev/null \
+        | awk '{ c = $0; sub(/\/\/.*/, "", c) } c ~ /testing\.fuzz\(/ { n++ } END { print n + 0 }')
+    floor_h=$nh
+    [[ "$has_filter" == 1 || "$floor_h" -lt 1 ]] && floor_h=1
+    floor=$(( floor_h * fuzz_iters * 9 / 10 ))
+    report_runs=$(awk '/^Runs: /{ d += $4 - $2 } END { print d + 0 }' "$log" 2>/dev/null || echo 0)
+
+    strong=0 weak=0 crash_changed=0
+    [[ "$(crash_stamp)" != "$crash_before" ]] && crash_changed=1
+    grep -aqE "input saved to" "$log" 2>/dev/null && strong=1
+    (( crash_changed )) && strong=1
+    grep -aqE "error: test '|test process unexpectedly|terminated with signal|thread [0-9]+ panic|run test failure" \
+        "$log" 2>/dev/null && weak=1
+
+    if (( strong )) || { (( weak )) && [[ "$rc" == 0 ]]; }; then
+        verdict=FINDING; final_rc=10
+        (( crash_changed )) && cp "$crash_file" "$log_dir/$module.fuzz-crash"
+    elif [[ "$rc" == 124 ]]; then
+        verdict=HANG; final_rc=124
+    elif (( runs_delta <= 0 )); then
+        verdict=NEVER-FUZZED; final_rc=11
+    elif [[ "$rc" != 0 ]]; then
+        verdict=FAILED; final_rc=$rc
+    elif [[ "$py_rc" != 0 ]]; then
+        verdict=INSTRUMENT; final_rc=14
+    elif (( runs_delta < floor )); then
+        verdict=INCOMPLETE; final_rc=12
+    elif (( reach_miss > 0 )); then
+        verdict=REACH-MISS; final_rc=13
+    else
+        verdict=clean; final_rc=0
+    fi
+
+    fuzz_block="$(
+        echo "── fuzz $module ── VERDICT $verdict (exit $final_rc; zig exit $rc)"
+        echo "   budget --fuzz=$fuzz = $fuzz_iters/harness, $nh harness(es) in modules/$module/src$([[ "$has_filter" == 1 ]] && echo ', -Dtest-filter given: floor assumes 1')"
+        echo "   runs this run: $runs_delta from coverage maps ($maps map(s)), $report_runs from the zig report; floor $floor; wall $(( $(date +%s) - fuzz_start ))s of ${limit_s}s"
+        echo "   crash signals: 'input saved to'=$(grep -aqE 'input saved to' "$log" 2>/dev/null && echo yes || echo no), f/crash changed=$([[ $crash_changed == 1 ]] && echo yes || echo no), other failure text=$([[ $weak == 1 ]] && echo yes || echo no)"
+        [[ -f "$log_dir/$module.fuzz-crash" ]] && echo "   crashing input: $log_dir/$module.fuzz-crash ($(stat -c %s "$log_dir/$module.fuzz-crash") B)"
+        (( maps > 0 && report_runs > 0 && report_runs != runs_delta )) && \
+            echo "   ⚠ the zig report and the coverage maps disagree on the run count — something else wrote a map"
+        (( reach_items > 0 )) && echo "   reach: $reach_miss of $reach_items requested line(s) not executed"
+        cat "$summary" 2>/dev/null | head -c 20000
+    )"
+    printf '\n%s\n' "$fuzz_block" >> "$log"
+fi
+
+echo "── modtest $module ── $compiler, exit $final_rc, log $log ($(numfmt --to=iec "$bytes" 2>/dev/null || echo "$bytes")B)"
+
+if [[ "$rc" == 124 ]]; then
+    echo "⛔ TIMED OUT after $timeout_spec — a lane that neither" >&2
+    echo "   finishes nor allocates is an infinite loop, and that IS the finding." >&2
+fi
+
+# A lane that hits the byte budget is a finding in its own right, not a detail:
+# it is the shape that killed the editor.
+if [[ "$budget" != 0 && "$bytes" -ge "$budget" ]]; then
+    echo "⛔ OUTPUT HIT THE ${ZIGLIBS_MODTEST_LOG_MAX} BUDGET — this lane writes without bound." >&2
+    echo "   Do NOT re-run it through a pipe. Diagnose from the log head:" >&2
+    echo "   head -c 4000 $log" >&2
+fi
+
+if [[ "$swept" == 1 ]]; then
+    echo "⛔ THE WATCHDOG HAD TO SWEEP — the lane outlived its ${limit_s}s limit and" >&2
+    echo "   something it spawned was still holding the output pipe open. A test" >&2
+    echo "   binary that survives its own build IS the finding; write it down." >&2
+elif [[ "$strays_found" != 0 ]]; then
+    echo "⛔ $strays_found STRAY PROCESS(ES) — the lane finished but left something running." >&2
+    echo "   Write it into the disposition; a runaway that survives its build is a defect." >&2
+fi
+
+if [[ "$mode" == fuzz ]]; then
+    # The zig tail first (the build summary, a compile error, the crash trace),
+    # then the verdict block last, where it is read. The block is appended to
+    # the log too, so cut the tail off before it rather than print it twice.
+    tail -c 200000 "$log" | awk -v stop="── fuzz $module ── VERDICT" 'index($0, stop) == 1 { exit } { print }' | tail -n "$LINES"
+    printf '%s\n' "$fuzz_block"
+else
+    tail -c 200000 "$log" | tail -n "$LINES"
+    # The last line, where it is read: green from cache and green from a run look
+    # alike otherwise. Only a lane: a --file probe has no run step.
+    if [[ "$compiler" == zig-fast ]] && grep -aqE '^FAIL: .*; tests: ' "$log" 2>/dev/null; then
+        echo "note: confirm with \`scripts/modtest $module --llvm\` before hunting a bug in the module." >&2
+    fi
+    if grep -aq '^NO TEST RAN: ' "$log" 2>/dev/null; then
+        echo "⚠ modtest $module: the filter matched no test." >&2
+    elif [[ "$mode" == lane && "$final_rc" == 0 ]] && ! grep -aqE "run test .* [0-9]+ pass" "$counts" 2>/dev/null; then
+        echo "⚠ modtest $module: no test ran in this invocation, the result is from cache (--fresh runs it)." >&2
+    fi
+    if [[ -n "$stderr_on_success" ]]; then
+        echo "⛔ modtest $module: OK-but-stderr -> FAIL. A passing test wrote to stderr; every full CI lane" >&2
+        echo "   fails on that. Print only on a failure. First lines:" >&2
+        printf '%s\n' "$stderr_on_success" | sed 's/^/   | /' >&2
+    fi
+    if [[ -n "$dark_tests" ]]; then
+        echo "⛔ modtest $module: tests on disk that never ran -> FAIL. Name the file in root.zig's test {} block." >&2
+        printf '%s\n' "$dark_tests" | sed 's/^/   | /' >&2
+    fi
+fi
+exit "$final_rc"

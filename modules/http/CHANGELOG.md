@@ -1,0 +1,1850 @@
+# http — changelog
+
+Newest first. See the root [`CHANGELOG.md`](../../CHANGELOG.md) for which
+release tag each entry shipped in, and `CONVENTIONS.md` §8 for the policy.
+
+## Unreleased
+
+- **2026-12-21** — **NO CONSUMER-VISIBLE CHANGE:** the SSE oracle vectors (`src/sse_oracle_vectors.zig`) were re-taken with events without data (`.data = null`: a bare retry, id, event type, and all three). sseclient-py 1.9.0 and httpx-sse 0.4.3 dispatch none of them as the WHATWG rules make them, with two listed departures of their own (httpx-sse dispatches an empty message for each, sseclient-py loses a bare id); the writer's bytes did not change. Test: "sse oracle: the vectors hold events without data".
+- **2026-12-18** — **FEATURE (server, additive):** graceful stop of a connection served over the caller's own transport. `StreamOptions.draining` (h1) and `h2_server.Options.draining` (`?*const std.atomic.Value(bool)`, default null) do for `serveStream`/`serveStep` what `shutdownGraceful` does for the socket server: h1 puts `Connection: close` on the next head to go out and ends after it; h2 says GOAWAY (NO_ERROR), refuses newer streams, finishes the open ones and returns. `h2_server.Options.idle` (`?*std.atomic.Value(bool)`) is published by the connection: true while no stream is open, which is when the caller may shut the receive side of its transport down to end the wait for a silent peer. A request only partly received when the read side ends is reset with REFUSED_STREAM (safe to repeat). `shutdownGraceful` gains two things from the same code: an h1 head the handler streams out after the stop began says `Connection: close` too (before, only a buffered one did), and an h2 request cut short is refused the same way. Nothing else changes with the fields left null. Tests: `draining: ...` in `Server.zig` and `h2_server.zig`.
+- **2026-12-16** — **NO CONSUMER-VISIBLE CHANGE:** `subtagCount` (Accept-Language range weighting) types its dash count `usize` (it was a `u15` filled to exactly `maxInt(i16) - 1`, so `1 + dashes` fit by one). One-time `@min`/`@max` narrowing audit; no input overflowed.
+- **2026-12-14** — **SECURITY (client, h1): a response that arrives while a pooled connection is idle is not handed to the next request.** The fix below covered only bytes that came together with the answer; a server (or whoever desynchronised it) could still send a response later, and the next request on that connection, possibly another user's, read it as its own. The connection is now looked at when it leaves the pool (one read that does not wait) and closed if anything but a TLS session ticket or a KeyUpdate is there. **Behaviour change that comes with it:** a connection the server closed while it was idle is noticed before the request is sent, so `requestStreaming`, whose body cannot be replayed, no longer fails on it. `dialCount` is unchanged; the stale-connection retry stays for a close that comes later.
+- **2026-12-14** — **Behaviour change (server): `shutdownGraceful` no longer drops the first request of a new connection.** An HTTP/1.1 connection that has not sent its first request yet counted as idle and was closed at once, so a client that connected just before a drain lost its request without an answer. As Go's `Server.Shutdown`, such a connection is now left alone until it is 5 s old: its request is served (`Connection: close`). A silent new connection can therefore hold `shutdownGraceful` for up to 5 s (or until `timeout_ms`); `close` still ends everything at once. The same rule now covers the time before the request loop (a PROXY header, a TLS handshake, the h2c preface): a connection silent there was not closed at all and held the drain until its own timeout. HTTP/2 is unchanged (GOAWAY tells the client to retry). Found by running the suite on a coroutine `Io` (`scripts/io-lane`).
+- **2026-12-14** — **SECURITY (client, h1): a response nobody asked for is no longer handed to the next request.** When a server sent a second response in the same write as the first, its bytes stayed in the pooled connection's buffer and were read as the answer to the next request on that connection, possibly another user's. Such a connection is closed now, plain and over TLS, as Go and hyper do.
+- **2026-12-14** — **FEATURE (client, additive):** `Options.wipe_buffers` (default off): every block the client frees is zeroed first (connection buffers, TLS keys, redirect URLs, the gzip decoder, h2 bodies and header blocks), and a connection that goes back to the pool keeps nothing of the finished exchange. `h2_client.Session.wipeUsed` and `h2.Connection.wipeUsed` do the same for a session you drive yourself.
+- **2026-12-13** — Delta mutation of the body stall limit (66 mutants, 0 open) and its tests: `requestPlain`, `requestStreaming`, `requestStreamingPlain` with the client's and the request's limit, a body read through `stream` into a large writer, an until-close body ending with the close, an `Io` without poll-based batch. No code change.
+- **2026-12-13** — **Fix (client, new in this release):** the timed body read (`body_read_timeout_ms`) no longer drops a read that completed while the batch wait reported a timeout or a cancelation (`std.Io.Batch` documents that race): the completed read is returned, a cancelation re-armed (`recancel`). With `Io.Threaded` it cannot happen; with another `Io` the lost bytes would have broken a shared h2 connection. Test: "timedReadVec: a read that completed while the wait reported Timeout is not lost" (an `Io` with a faked wait).
+- **2026-12-13** — **FEATURE (client h2) + API change (additive, one exhaustive-switch break):** `body_read_timeout_ms` over h2 is per stream: `h2_client.Session.setStallLimit(sid, ms)` (shared sessions), `h2_client.Error.Timeout` (a stream's own stall limit ran out; the stream is canceled with RST_STREAM CANCEL and the session lives on) — an exhaustive `switch` over `h2_client.Error` (or `h2_upstream.Error`) must handle it; `Session.Sync` gained `read_deadline`, `read_timed_out` and `read_arm` (the transport hook; nothing to set unless you write your own transport). The clock is the stream's own (any frame on it restarts it), a leader reads with the time that remains, a follower waits with its own deadline. Tests: `h2_client.zig` "stall limit: ..." (leader and follower variants, other streams' traffic, trickle, empty DATA frames, cancelation) and `body_timeout_test.zig` over TLS h2.
+- **2026-12-13** — **FEATURE (client, additive):** `Options.body_read_timeout_ms` and `RequestOptions.body_read_timeout_ms` (`?u32`, null = the client's): a stall limit on every socket read of a streamed response body, restarted by each read that returns (reqwest `read_timeout`). A stalled read ends in `error.ReadFailed` from `Response.reader()`, `Response.readFailure()` names `error.Timeout`, the connection is closed, never pooled; a cancelation stays `Canceled`. Content-Length, chunked (trailers too), until-close and gzip bodies, plain and TLS; not the head, not a 101. No task: an `std.Io.Batch` read with a timeout. Off (0, the default) changes nothing. Tests: `src/body_timeout_test.zig`. Closes the SPEC backlog item (the `matrix-client` media download can use it).
+- **2026-12-12** — **Fix (multi-listener server, Linux):** accept threads are pinned to CPUs the process may run on. The index was used as an absolute CPU number, so under a cpuset without CPU 0 (a container, a systemd `AllowedCPUs=`) the pin failed and the thread ran unpinned (Debug builds printed `unexpected errno: 22`). Test: "nthAllowedCpu counts only the allowed CPUs, wraps, and refuses an empty set".
+- **2026-12-12** — **API change (SSE):** `sse.Event.data` is `?[]const u8` (was `[]const u8`, default still `""`). `null` writes no `data:` line, so `send(.{ .retry = ms, .data = null })` sets the client's reconnection time (and `.id` its last event id) without dispatching an event; before, every event carried a `data:` line and a bare `retry` reached the browser as an empty `message`. Building an `Event` needs no change; code that reads `ev.data` as a slice must unwrap it. Requested by qap. Test: "sse: null data writes no `data:` line".
+- **2026-12-09** — **Fix (dead stack, TLS listener):** `tls_listener.Session.create` burned no stack: `DefaultCsprng.init`'s frames left the connection CSPRNG's keystream on the dead stack (96 16-byte windows of its state, 239..735 B below the call; that CSPRNG draws every random value of the connection's handshakes, ephemeral key shares included), and the `seed` was not wiped when an allocation after `randomSecure` failed. The body now runs one frame down and a 4 KiB burn (new `src/burn.zig`) follows it on every path; the seed is wiped by `defer`; `destroy` wipes the CSPRNG's state before it frees the `Session` (`s.* = undefined` wrote nothing in an optimized build). Tests: `src/stackprobe_test.zig` "tls_listener.Session.create leaves no seed or CSPRNG state" (ReleaseFast; removing the burn fails it) and `src/wipespy_test.zig` "the connection CSPRNG's state is gone from the freed Session" (removing the wipe fails it). No API change.
+- **2026-12-09** — **NO CONSUMER-VISIBLE CHANGE:** tests only — `src/Client.zig` `wave6:` tests: an h2 `Upload` aborted before `finish` resets its stream (RST_STREAM CANCEL), keeps no stream state and leaves the connection usable; `open_stream` failing (allocation sweep) or declining (GOAWAY) on a freshly dialed h2 connection tears that connection down. Deleting the guarded reset or `destroy` fails the matching test. `RstOrigin` gained a `silent` count of unanswered requests.
+- **2026-12-09** — **NO CONSUMER-VISIBLE CHANGE:** tests only — `src/wipespy_test.zig`: a `testkit.WipeSpy` as the allocator of a `tls_listener.Session` (ReleaseFast only, `optimizedOnly`) observes the `joiner` wipe in `destroy`, which Debug/Safe `free` poisoning hid; deleting the wipe fails it. The `seed` wipe in `create` stays unobserved (SPEC Backlog).
+- **2026-12-05** — **NO CONSUMER-VISIBLE CHANGE:** test: a raw h2 backend (`h2_upstream`'s `Wave4Origin`, new script `bad_content_length`) announcing a non-numeric `content-length` makes the reverse proxy answer 502. The SPEC's test-gap bullet now says which remaining gaps are observable only in optimized builds.
+- **2026-12-04** — **NO CONSUMER-VISIBLE CHANGE:** the test-only wipe-spy allocator in http's tests is `testkit.WipeSpy` (duplicate-code pass #23).
+- **2026-12-04** — **NEW (additive API):** `form.escapeComponent(w, s)`: RFC 3986 component escape (unreserved as is, every other octet `%XX`, a space `%20`), next to `form.escape` whose space is `+`. Test in `form.zig`.
+- **2026-12-04** — **NO CONSUMER-VISIBLE CHANGE:** the private `parsePort` copy is replaced by `netaddr.parsePort` (duplicate-code pass); same accept/reject set.
+- **2026-12-03** — Internal: the deadline on a blocking call now comes from the new `deadline` module (`deadline.run`) instead of this module's own copy of the helper; same outcomes, plus: when the caller's own task is canceled and the call still succeeds in the cancelation window, the success is returned and the cancel is re-armed for the caller's next cancelation point (before, it was lost). `connect_timeout_ms`/`total_timeout_ms` deadlines are built by `deadline.fromMillis` (0 = none, as before).
+- **2026-11-28** — **NO CONSUMER-VISIBLE CHANGE:** delta mutation run over the 18 commits since 2026-11-19 (424 mutants, 359 killed, 65 equivalent or unobservable, 0 open); 62 new tests across `held.zig`, `Server.zig`, `Client.zig`, the h2 files, `proxy.zig`, `roundtrip_test.zig`; the `isChunkExt` doc comment brought in line with the BWS rule it implements.
+- **2026-11-28** — **Fix (held responses):** `Hold.begin` puts the response head on the wire before it returns, as documented; it called `flush`, which with nothing buffered sends nothing, so a held response's client (an SSE `EventSource.onopen`) saw no byte until the first `send` or heartbeat. Go's `Flusher.Flush` sends the head at once. **CONSUMER-VISIBLE (additive):** `ResponseWriter.commitHead()`, `flush` that forces the head out with no body byte buffered. Found by the 2026-11-28 delta mutation run.
+- **2026-11-28** — **CONSUMER-VISIBLE (opt-in):** build option `-Dhttp-tls` (default `true`; `-Dprofile=small` → `false`). Off, `Server.tls_enabled` is false, `Options.tls` is `?void` and `tls_listener`/`tlsserver` with the TLS stack behind them are not in a server binary (`.tls = {}` is refused by `bind` with `InvalidOptions`). A plaintext server measured `.text` 6.15 → 1.84 MB. New `pub const Server.tls_enabled` and `Server.TlsOptions` (the `Options.tls` payload type); the default build is unchanged. Tests: the two listener rigs skip without TLS, and "built without TLS ..." checks the refusal. SPEC § Build options.
+- **2026-11-24** — **Behaviour change (h1 request framing, found by the hyper and llhttp differential, `--phase h1parsers`):** (1) empty lines before the request-line are skipped, their bytes counted against the head limit (`error.HeadTooLarge` past it, so a stream of blank lines cannot hold the reader) (RFC 9112 §2.2 SHOULD ignore at least one; a CRLF left behind by a client after a body used to be a 400 on the next request); (2) a chunk extension may be preceded by whitespace, `5 ;a=b` (RFC 9112 §7.1.1's grammar has BWS before the first `;`; it used to fail the body; a size followed by whitespace alone still does); (3) a chunked trailer line that is not a field line (starts with SP/HTAB, or has no token name followed by a colon) now fails the body instead of being skipped, so a CRLF-only parser and this one cannot read the trailer section differently.
+- **2026-11-24** — **FEATURE (server):** held-open responses and peer liveness (new `src/held.zig`). `Server.PeerWatch` (`start(req, hook)`, `gone`, `stop`) tells a running handler that its client went away, Go's `Request.Context().Done()` + `context.AfterFunc`: on HTTP/1.1 a task polls the socket for a close, half-close or reset without consuming a byte (a pipelined request is not a gone peer; the body must be read first, `error.BodyUnread`); on HTTP/2 with `h2_dispatcher` the connection task fires it on RST_STREAM or the connection's end. `Server.Hold` keeps a response open and writes what other threads `send` (a bounded caller queue, `on_full = .end_stream | .reject`) until `finish`, the peer leaving, `shutdownGraceful`/`close`, `idle_timeout_ms` or a failed write; optional `heartbeat_ms`. `Options.max_held_responses` (default null = no cap) and `Server.heldResponses()`. `Request.h2_live` (new field, default null). h2 without a dispatcher, and `PeerWatch` socket-free, are `error.Unsupported`. Linux. Additive: nothing changes for a handler that does not use them.
+- **2026-11-21** — **FEATURE:** `Request.is_tls`: true when this server terminated the TLS connection (`Options.tls`, h1 and h2) or `serveByAlpn` served it; `StreamOptions.is_tls` and `h2_server.Options.is_tls` set it for a caller-terminated TLS plaintext stream. Default false (new fields with defaults, nothing breaks).
+- **2026-11-21** — **NO CONSUMER-VISIBLE CHANGE:** `conditional.parseHttpDate` is now `datefmt.parseHttpDateLenient` plus `partsToUnix` instead of a private copy of the three parsers (same accepted set: weekday name not checked against the date, `:60` kept, day of month checked against the month's length).
+- **2026-11-21** — **FEATURE (client) + API change (source-breaking):** `Options.http2`: concurrent requests to one origin share its h2 connection as streams, as Go's `Transport` does (each request checked an h2 connection out for a whole exchange, so concurrent ones opened several connections). The connection stays in the pool while exchanges run on it, each on its own internal `Conn`, up to the server's `SETTINGS_MAX_CONCURRENT_STREAMS` (past it, or after GOAWAY or a failure, a request dials another). `h2_client.Error` gains `Canceled` (a task of a shared session canceled while it waited; the session lives on) — an exhaustive `switch` over `h2_client.Error` (or `h2_upstream.Error`) must handle it; `h2_client.Session.Sync.read_canceled` tells a shared session that its reader's failed read was that task's cancelation.
+- **2026-11-21** — **FEATURE (h2 client, h2 upstream) + Behaviour change (reverse proxy):** `h2_client.Session.Sync` and `Session.share`: several tasks drive one session, each holding the `Sync`'s mutex per call, and a task that must wait for the peer reads the transport for all of them with the mutex released (Go's `http2.ClientConn` shape, leader/followers instead of a reader goroutine). `h2_upstream.Pool` drives its shared sessions this way, so tasks collect their streams on one upstream connection in parallel (collection was serialized per connection), and gains a streaming lifecycle: `beginStream`, `sendBody`, `awaitHead`, `readBody`, `trailers`, `finish`. The reverse proxy's h2 path now streams both bodies (it buffered them): `Config.h2_max_body_bytes` still caps each — a request body past it, or a response whose `content-length` is past it, answers 502; a response body crossing it mid-stream ends the response. Response trailers are relayed as Go's `ReverseProxy` does: the names the backend announced in `Trailer` (an unannounced trailer field is dropped).
+- **2026-11-21** — **FEATURE (h2 server):** `Options.allow_connect` (`h2_server`) and `Server.Options.h2_allow_connect`: an HTTP/2 `CONNECT` (RFC 9113 §8.5) reaches the handler as a tunnel instead of being answered 501 (Go hands it to the handler). The handler sees `method == .connect`, `target` = the `:authority`, an empty `path` and the incremental request body (it runs at HEADERS); setting a 2xx status and flushing opens the tunnel, the client's DATA arrives through `req.reader()` until its END_STREAM, the handler's writes and flushes are the other direction. `:scheme` or `:path` on a CONNECT, or no `:authority`, is a stream error. Default off: 501 as before. Extended CONNECT (RFC 8441) is not offered.
+- **2026-11-21** — **Behaviour change (reverse proxy):** a response trailer section from an h2 upstream (`h2_upstream.Pool`) is now relayed to the client (advertised with `Trailer`, sent after a chunked h1 body or as h2 trailers), minus fields no trailer may carry; before, it was dropped.
+- **2026-11-21** — **FEATURE (client):** `Client.Options.round_tripper` (`Client.RoundTripper`, `RoundTripRequest`: Go's `http.RoundTripper` as `Client.Transport`) answers every hop of `request` / `requestPlain` (the first request and each redirect followed) instead of a connection, so a test or an in-process backend needs no socket; and `Client.synthetic(SyntheticOptions)` builds a `Response` that owns no connection (status, headers, body; `Content-Length` added; no body for 204/304) for a round tripper or an interceptor that answers by itself. Default null: the real exchange, nothing changes. Not applied to `requestStreaming*` and `putFile*`.
+- **2026-11-21** — **FEATURE (server):** `Options.tls` (`Server.tls_listener.Options`, new dependency on `tlsserver`): the listener terminates TLS itself (Go's `ServeTLS`). Each accepted connection runs a `tlsserver` handshake (a per-connection CSPRNG replaces `Config.random`), then the HTTP/1.1 loop, or the HTTP/2 loop when ALPN chose `h2`, with the server's handler and every timeout, cap and hook as for plain HTTP. The loops read and write through adapters that cross TLS record boundaries (`tlsserver`'s zero-copy reader and writer cannot). Default null: plain HTTP as before. Tests: HTTP/1.1 and h2 over TLS with a body of several records in both directions.
+- **2026-11-21** — **Behaviour change (h2 server, dispatcher mode):** a worker whose handler returned `.close` (`Connection: close`, a 413 over the cap) now shuts the socket's receive side down (`ConnControl.wakeRead`, new), so the connection task leaves its blocking read and the connection closes at once, as Go closes after GOAWAY; before it waited for the peer's next frame or the read timeout. A connection served over a BYO transport (`serveStream`) has no socket to shut down and keeps the old behaviour. Test: a silent peer after a `.close` response, over loopback.
+- **2026-11-21** — **FEATURE (server):** `Options.proxy_protocol` (`Server.ProxyProtocol`, new dependency on `proxyproto`): reads the HAProxy PROXY v1/v2 header a balancer sends first and serves the connection as the real client's, so `Request.peerAddress` (and `ratelimit`, `abuseguard`, `accesslog`) see the address in the header. Headers are honored only from `trusted` peers (empty trusts nobody) and required by default; an untrusted peer, a missing or a malformed header drops the connection and reports `on_error` `request_refused` with the `proxyproto` error. LOCAL, UNSPEC and non-TCP headers keep the socket peer. `on_connect`, `on_conn_state`, `on_conn_closed` keep the socket peer. Default null: nothing is read, nothing changes.
+- **2026-11-21** — **FEATURE (server):** `ResponseWriter.on_head` (`Server.HeadHook`): a callback fired once, right after the response head is written (h1 text or h2 fields), with the final status readable on the writer; Go's `WriteHeader` moment, for instrumentation (`metrics`' time-to-write-header histogram). Default null, no cost on the hot path beyond one branch.
+- **2026-11-19** — **Fix (server):** with `verify_inbound_trailer` on, a VALID gzip request body read through `Request.reader().readSliceShort` (or any read that polls the reader again after its first `EndOfStream`) failed with `ReadFailed` and a 500: `GunzipBody` re-ran the trailer check over the already consumed trailer. The end state is now latched (ended: every later read is `EndOfStream`; failed: `ReadFailed`, the source is not touched again). Same on h2. New test-only fuzz harness `http-gzip-body` (a drawn plaintext, compressed, damaged and cut, served with the trailer check on and off: a 200 must carry exactly the plaintext) and regression tests h1 (sizes 0..119, three shapes, check on and off) and h2.
+- **2026-11-19** — **FEATURE (multipart):** `multipart.StreamPart.body` has a 64-octet buffer (`Reader.body_buf_len`), so `peek`, `take`, `takeByte` and `takeDelimiter` work on a part body up to that size (they used to reach std's assert on the zero-capacity reader); a longer `peek`/`take` is std's assert as for any reader of that capacity. Octets buffered but not taken are dropped when `nextPart` moves on. `Reader` grew by 64 bytes.
+- **2026-11-19** — **Behaviour change (h2 client):** `h2_client.Session` refuses a final response head carrying a field name with an uppercase letter or a byte outside a token, or a value with CR, LF or NUL (RFC 9113 §8.1.1/§8.2.1): the stream is reset with RST_STREAM(PROTOCOL_ERROR), the other streams of the connection carry on, and the waiting call (`awaitHead`, `readBody`, `awaitResponse`) fails `error.MalformedResponse`; a trailer block with such a field is dropped like one carrying a pseudo-header. `Client`'s h2 path already refused them, so only direct `h2_client` users see a change. Tests: four invalid shapes with a second stream on the same connection, `readBody` on a refused head, valid and invalid trailers.
+- **2026-11-19** — **Behaviour change (h1 server):** a handler that fails while the request body's FRAMING is broken — a refused chunk line, a trailer section past its cap, a body cut short of its Content-Length or chunk — and has sent nothing yet is answered **400** (was the generic 500), and the connection closes as before. nginx answers 400 for a malformed chunked body; the framing failure is the client's, like the 413 for a body over its cap. A handler's own failure over a well-framed body stays 500; h2 has no chunked framing and is unchanged.
+- **2026-11-19** — **FEATURE (server):** `Request.bodyOverCap()`: true once a body read failed because the body crossed `max_body_bytes` (chunked h1, streaming h2) or the gzip decoder crossed `max_decompressed_request_bytes` — the cases where the serving loop answers 413 instead of the handler's own error, so a middleware (an access log) that sees the handler fail can log what the server answers. Additive (two pointer fields on `Request`, null on a hand-built one). Tests: h1 chunked over / at the cap, a handler failure of its own, gzip over / within the cap; h2 streamed and gzip both ways.
+- **2026-11-18** — **Behaviour change (h2 server):** a handler run by `Options.h2_dispatcher` on OS threads (no `Dispatcher.io`) that waits for send credit or for request body now parks its thread on a futex instead of yield-spinning (one core per waiting handler, up to `max_concurrent_handlers` per connection), and gives up after the new `Dispatcher.stall_timeout_ms` (default 60 s, nginx's `send_timeout`/`client_body_timeout`; null = no deadline) without its stream moving: a response write ends the stream with RST_STREAM(CANCEL) and fails, a body read fails. The connection stays up; the connection task's final drain parks too. And received-data credit is coalesced: WINDOW_UPDATE goes out per window once the returned credit reaches half the window or the peer's remaining room (nghttp2, h2o, Go `x/net/http2`), not once per DATA frame on each window — 40 000 one-octet DATA frames draw 2 updates instead of 80 000; small credit stays owed until more joins it. The `Dispatcher.io` path is unchanged.
+- **2026-11-17** — **FEATURE (server):** `Server.RewindableBody` (new `src/rebody.zig`): a re-readable request body for a middleware that must read the body before the handler does (`idempotency`'s fingerprint). Memory up to `RewindableBodyOptions.memory_limit` (default 30 KiB, ASP.NET Core's threshold), then a caller-supplied `BodySpool` via `SpoolSource`, `max_total` → `error.BodyTooLarge`; `reader()` rewinds, `install(req)` uses the `Request.decoded` seam; optional `RequestBodyTap` hashes in the same pass. `FileSpool` spools to a caller-opened file and truncates it on `deinit`. Additive and opt-in: no server path, `Request` field or buffer changed.
+- **2026-11-17** — **PERFORMANCE (h2):** the HPACK `Encoder` remembers, per block position (first 32), where the previous block's field was found or inserted and checks that one candidate (one compare against the table entry) before the hashed search: 5 565 → 2 867 instructions per block of `:status` + 11 security headers (−48 %); +10.5 % when every position changes every block. Output byte-identical (differential test against the old scan; RFC 7541 vectors and h2spec unchanged). `Encoder` grows by 256 bytes. No API change.
+- **2026-11-17** — **Behaviour change (server):** `ResponseWriter.setHeader` (and every other replace-by-name path through `putHeader`, the `Trailer` advert included) now rewrites a replaced header's own copy in `header_buf` when the new value fits there or that copy is the last one in the store, instead of appending a second copy; a header set again no longer spends the 4 KiB `header_copy_bytes` budget twice. Responses that used to fail with `HeaderBytesExhausted` on a replacement may now succeed; the wire bytes are unchanged. A slice from `getHeader` is now valid until that header is set or removed again (it was valid for the whole response). The copy is never rewritten while another table entry borrows its bytes.
+- **2026-11-15** — **FEATURE (server):** `ConnSummary.timeout_phase: ?TimeoutPhase` (new `pub enum { idle, head, body, write }`), set when `end == .timed_out` and null otherwise, so an `on_conn_closed` observer can tell which deadline ended the connection without joining it to `on_error`'s timeout through a thread-local. Additive; the `on_error` error names are unchanged (both now come from one helper).
+- **2026-11-15** — **FEATURE (server):** `Options.on_conn_closed` (+ `on_conn_closed_ctx`) — one `ConnSummary{peer, requests, duration_ns, end}` per admitted connection, fired after `.closed` and after the cause is known (`ConnEnd`: `normal`, `timed_out`, `errored`, `refused`), h1, h2c and the two early-refusal paths; `ConnStateFn` is unchanged. `requests` counts h1 requests and h2 streams served. Consumer request 2026-11-15. Tests in `Server.zig` (3 keep-alive requests, every timeout phase, a reset, h2c silence, the no-task refusal) and `h2_server.zig` (3 h2 streams).
+- **2026-11-15** — **perf (h2): an h2 stream without a request body no longer zeroes `body_scratch`.** The 4 KiB wipe ran on every stream, GET included, although `body_scratch` is written only by a streaming or buffered request body; it now runs only when one exists. The wipe of a stream that had a body is unchanged.
+- **2026-11-15** — **SECURITY (defence in depth, h1): request bytes are zeroed when a request ends.** `Server.serveStep` (so `serveStream`, the socket loop and every `buffers_provider`, `PooledBuffers` included) now zeroes the used prefix of the head buffer (request line, `Authorization`, cookies), of the request-body scratch (a Content-Length body: at most its length; chunked: all of it) and of the trailer capture buffer through `zeroize.zeroize`, on every exit of the request (early 4xx, handler error, detached or upgraded response, close) and before the slab goes back to the pool or the caller reuses its buffers; a plain GET costs the length of its head, not the head buffer. Until a head has been read in full the whole head buffer is wiped. Not covered: the gunzip scratch and the caller's own `Reader` buffer. New tests `S4:` in `Server.zig` (pooled slab after a Content-Length and a chunked request, caller-owned buffers after `serveStep`, a 400 answered early).
+- **2026-11-13** — **FEATURE (client):** `Client.Options.interceptors` — application interceptors around `request` and `requestPlain` (Go `RoundTripper` / OkHttp `Interceptor` shape): `Interceptor{ctx, intercept}`, `Chain{client, method, url, options}` with `proceed()`, first in the list outermost, 0..n `proceed` calls (short-circuit, retry), redirects and the stale-connection retry inside one call, `total_timeout_ms` over the whole chain. New `Error.Intercepted` for an interceptor to refuse with. `requestStreaming*`/`putFile*` are not intercepted. Tests in `interceptor_test.zig`.
+- **2026-11-13** — **TESTS (HPACK wipe, delta mutation run result):** 31 mutants (ReleaseFast schemata over the new wipe sites of `hpack.zig` and the two `zeroize` helpers) plus baseline: 25 killed, 6 equivalent (cost-only growth boundaries, the `len == capacity` fast path, a double wipe for an empty result, `alloc(u8, 0)`), 0 undecided; two survivors of the first pass (the hand-built name wipe, an empty result handed to `resize(block, 0)`) got their tests. No production change.
+- **2026-11-13** — **TESTS (HPACK wipe, delta mutation run):** the hand-built `HeaderList` test puts the marker in the name as well as the value, and `toOwnedSliceWiped` of an emptied list is pinned to wipe the block it gives back (`Allocator.resize(block, 0)` frees it). Delta run over the new wipe sites and helpers: 31 mutants, see the commit for the verdicts; no production change.
+- **2026-11-13** — **TESTS (HPACK wipe):** an allocation failure at any point of `decodeBlock` frees only zeroed blocks, and storage growth through name references, inside a raw string literal and inside a Huffman literal frees clean blocks (ReleaseFast, `wipe:` in `hpack.zig`).
+- **2026-11-13** — **SECURITY (defence in depth): decoded HPACK header bytes are zeroed before they go back to the allocator.** `hpack.Decoder.decodeBlock`'s string storage (every decoded name and value, `Authorization` and cookies included) grows and shrinks through new `zeroize.ensureUnusedCapacityWiped` / `toOwnedSliceWiped` (a growth or a shrink that moves zeroes the old block; an in-place shrink zeroes the released tail first), `HeaderList.deinit` zeroes the storage (and the strings of a hand-built list), and the dynamic table zeroes an entry when it is evicted, when it is dropped on the error path of an insert and at `deinit` (the encoder shares the table, so its indexed values are covered too). No behaviour change besides the wipe; on the decode path a shrink that cannot be done in place is one allocate-and-copy (the old `toOwnedSlice` remap could move as well). `appendSliceWiped` now sits on `ensureUnusedCapacityWiped`. New ReleaseFast tests (`wipe:` in `hpack.zig`, `ScrubAlloc` in `zeroize.zig`) watch the allocator for freed blocks that still hold a marker; all nine fail without the fix.
+- **2026-11-12** — **TESTS (mutation run, delta over the client-half changes since 2026-11-07: `h2` raw-buffer wipes, `client_proxy` wipes, `url.hexVal`):** a ReleaseFast-only test (`h2.zig`) watches the allocator for freed blocks that still hold a request header's wire bytes: the raw frame buffer regrowing, the CONTINUATION block growing, and the finished header block are all zeroed before they are freed (it fails if `appendSliceWiped` is replaced by `appendSlice` at either growth site or the zero before the free is dropped; a safe build clobbers freed blocks first, so it checks nothing there); the proxy credential stack wipes are pinned by the existing stack probe. Boundary tests for `Connection.recv`: the frame size, CONTINUATION count and header block limits are inclusive, a DATA frame on the stream whose header block is open is a connection error, a failed connection refuses every later byte; `Endpoint.parse("[::1]:8")` reads a one-digit port. 45 mutants (the touched functions `recv`, the assembly guard and CONTINUATION arm of `handleFrame`, `beginAssembly`, `writeAuthorization`, `hexVal`, the wipe sites): 44 killed, 1 equivalent (the `appendSliceWiped` in `beginAssembly` starts from an empty list, so there is no old block to wipe). No production code changed.
+- **2026-11-12** — **TESTS (mutation run, client half, partial):** 5200 mutants (mutant schemata, one ReleaseSafe build) were generated over `Client`, `h2_client`, `h2`, `hpack`, `proxy`, `h2_upstream`, `client_proxy`, `url`, `gzip`, `sniff`, `conneg`, `conditional`, `range`, `helpers` and `root`; 1635 were run to a decision so far (`url`, `sniff`, `client_proxy`, `helpers`, `range`, `conditional` complete, most of `gzip`, the first ~230 of `Client`): 1533 killed, 35 equivalent, 10 comptime-only constants the switch cannot reach, 3 unobservable zeroing defers, 2 test-support constants, 52 open. 12 new tests in `mutation_b_test.zig`: redirect statuses (307/308 without `Location` come back to the caller, 301-303 are `BadRedirect`, the body is re-sent on 307/308 and dropped on 301-303, an unparsable absolute `Location` is `BadRedirect`), a stale pooled connection whose retry fails too frees the new connection, `poolSweep` against `idle_timeout_ms`, `cleanPath` on Go's `path.Clean` table and its buffer bound, `redirectLocation` (relative joins, `//host`, `//?x`, `///x`, escapes, the 2047/2048/2049-byte limits), the 512-byte sniff window, lowercase proxy variables, the 512-byte proxy credential limit, bracketed and bare proxy ports, the first of a repeated precondition header decides, `If-Range` with a missing or odd entity-tag. The other files (`conneg`, `h2_upstream`, `h2_client`, `hpack`, `proxy`, `h2`, `root`, most of `Client`) are not run yet. No production code changed.
+- **2026-11-12** — **TESTS (mutation run, server half, round 3):** the buffer-overlap, vectored-body and `Upgraded.shutdown` integration tests and the head-deadline-ends-with-the-head test as separate deterministic tests; `Expect: 100-continue` reaches the client before the body; an upgraded connection is exempt from the write stall timeout; connection-state events once per connection; a keep-alives-off head flushed early says `Connection: close`; a handler failing after its head is reported with status 0; `writeError`/`tunnel` on a sent head leave the writer untouched; a HEAD response's declared length reaches a streamed head; `bind` clears a stale bind error; h2: a request without `:scheme` or with an empty `:path` is reset, and SETTINGS goes out as soon as the preface is read.
+- **2026-11-12** — **TESTS (mutation run, server half, round 2):** tests for the ResponseWriter head writers (Vary and ETag on both the text and the h2 sink path, lowercased-name store, upgrade/tunnel gates and hand-over, HEAD/204 framing, provider and encoder negotiation, `reset()` completeness, `failed` on every framing error, vectored writes through every sink), the serving loop (absolute-form Host, Connection: close against a handler, detach flush, 503 vs 400 error kinds, pooled-buffer layout, keep-alives switched off mid-handler), deadlines (`earliestDeadlineNs`, response vs write timeout, no stale write deadline, upgraded connections out of reach of the request and response deadlines, head deadline ends with the head, graceful shutdown stops the accept loop), `h2_server` (`Job.consume`/`deinit` wipe, connection-state events, one GOAWAY), and the parsers (`parseOrigin`, `partialDelimiterSuffix`, multipart EOF after a delimiter, `validSequenceLen`, `splitHost`, chunk-extension whitespace, bare-LF chunk size lines, empty first head line, form declared-length refusal).
+- **2026-11-12** — **TESTS (mutation run, server half, ReleaseSafe schemata over Server, h2_server, h1, body, form, multipart, servecontent, sse, problem, crossorigin, hostguard, bufpool, zeroize):** 3731 mutants run (3280 killed, 58 equivalent), new tests for survivors in `Server.zig` (absolute-form authority and Host clash, asterisk-form, handler-closed connection, no 500 after the head went out, upgrade/tunnel refusals, `setHeader("Trailer")` error mapping, `reset()`), `body.zig` (media-type parameters and duplicate comparison), `form.zig` (read/allocation error mapping) and `h1.zig` (version bytes); no production change.
+- **2026-11-08** — **NO CONSUMER-VISIBLE CHANGE:** the hand-written hex-digit switch is replaced by `std.fmt.charToDigit(c, 16)` (same digits accepted, both cases, same results).
+- **2026-11-07** — **TEST:** `h2_client.Session.readBody` with an empty buffer returns `EmptyBuffer` (the former contract panic, pinned).
+- **2026-11-07** — **Tests (mutation run wave 4, the cut ids of wave 3):** a raw h2 peer (`RawH2Peer`, an `h2.Connection` in server role behind a TCP socket, its second half released by the test) pins an h2 stream reset after the head as `StreamReset` on the first and every later body read, and a HEAD response that a hostile peer follows with DATA as bodyless; cancel rigs pin `Canceled` (not `ConnectionClosed`) for a canceled h2 head read and (not `WriteFailed`) for a canceled head write on the redialed connection of `requestStreaming`; dispatcher tests on `h2_server` pin `on_error` silence after a peer reset mid-response, a streaming body read failing at once on a reset, and the connection task leaving after a worker's `.close`; `h2_upstream` tests pin session retirement (kept after a lone stream reset, retired under a latched GOAWAY) and one dial for a burst against a cold backend; `ResponseWriter` trailer table limits. Of the 16 ids, 14 are killed by these tests and two are equivalent by invariant (the finish-time dead check of the h2 framer, and the trailer-table guard in `setTrailer`). No library change.
+- **2026-11-07** — **Fix (mutation run wave 3, CLIENT finding 1, LOW):** `client_proxy.Endpoint.writeAuthorization` wiped the decoded `user:password` but not its base64 form, which is password-equivalent and stayed on the dead stack (6 needle hits in a ReleaseFast probe). It is zeroed now, and the stack probe checks the encoded form as well (it fails without the wipe).
+- **2026-11-07** — **Fix (mutation run wave 3, F1–F4):** `ResponseWriter.delHeader("Trailer")` now also withdraws trailer values already set with `setTrailer` (they were still sent after the last chunk, with no `Trailer` advert, and their slots stayed taken). Request bytes no longer reach the allocator unzeroed when a buffer grows or is freed: the h2 raw frame buffer, the HEADERS+CONTINUATION assembly (zeroed before its free too; it carries Authorization) and the buffered h2 request body grow through the new `zeroize.appendSliceWiped` (allocate and copy first, then zero and free the old block). Tests.
+- **2026-11-07** — **Tests (mutation run wave 3, server side):** socket tests for the timeout edges (`request_timeout_ms = 0`, the idle deadline replacing the stall timeout, the first head deadline from the connection's start, a response deadline under a longer write stall, `shutdownGraceful(0)`, `max_h2c_connection_ms = 0`, h2c `Date`, gzip request decoding on the socket path, `setReadDeadline`/`setWriteDeadline` without a reaper); unit tests for `reaperTickMs`, `pinToCpu`, `detectH2Preface` on partial and short buffers, the `serveStream` argument checks, trailer declaration limits, head writing (Date/Server, 204, HEAD, Content-Length enforcement, `min_size`, h2 field-sink lowering and the weak ETag); ReleaseFast ScrubWatch tests for the h2 header block, a header block cut mid-assembly, the streaming body scratch, the gzip decoder scratch and `Job.consume`. No library change.
+- **2026-11-07** — **Tests (mutation run wave 3, Client side):** the 62 undecided `Client.zig` mutants plus `root.zig`/`client_proxy.zig` and a strict re-run of the 89 mutants the wave-2 runner had counted on "more than 2 failed tests" now have a decision (71 of 93 killed on a clean baseline, 16 equivalent, 6 cut for want of a cancel or raw-h2 rig). New tests: the https→http redirect gate end to end against a real `tlsserver` origin, the TLS dial (ciphertext flush, ALPN offer and selection, strict vs `insecure_no_verify` CA loading), `Pool` bookkeeping (eviction order and origin filters, idle reaping and its exact boundary, slot accounting, release under allocation failure), CONNECT status range and bracketed IPv6 authority, streaming uploads (cookie-jar capture, chunked framing, no retry of a fresh connection, connection closed on allocation failure), the gzip decoder's sticky failure and zero-limit read, h2 `:authority` defaulting, a stack probe for the proxy credentials (`stackprobe_test.zig`). INFO finding: `Endpoint.writeAuthorization` leaves the base64 of `user:password` on the dead stack (`client_proxy.zig` `b64`, not wiped). No library change.
+- **2026-11-07** — **Internal:** `tlsserver` joins http's test dependencies, so the https→http redirect gate can be tested against a real TLS server inside this module. No library change.
+- **2026-11-07** — **Fix (mutation run wave 2, INFO findings):** `h2.Connection.sendGoaway` never raises the last-stream-id an earlier GOAWAY announced (§6.8; refused streams still raised the high-water mark, so `h2_server`'s cap/hook GOAWAY after a drain could announce more); `h2_client` takes a second HEADERS block as trailers only with END_STREAM (§8.1), a block without it is dropped. Tests.
+- **2026-11-07** — **Fix (mutation run wave 2, MED):** a streaming h2 request body (`Options.stream_request`) reclaimed its buffer only when the handler had read everything received; a peer that kept the window full meant the cursor rarely met the end, so the buffer grew with the whole upload (unbounded with `max_body_bytes = null`) although the window bounds only the unread part. `Job.consume` now also moves the unread tail to the front once the read prefix is at least 16 KiB and half the buffer (amortized O(1) per octet, vacated bytes zeroized). Test: 8 MiB through a full 64 KiB window stays under 144 KiB.
+- **2026-11-07** — **Fix (mutation run wave 2, LOW):** `h2_server.Detached.push` on a detached stream already closed (by `close(id)` or a peer RST_STREAM) returned `error.WouldBlock`, so an embedder that did not drain `takeClosed` waited forever for credit; it now returns `error.StreamGone`, as documented. Test.
+- **2026-11-07** — **Fix (no-consumer-panic, BREAKING in API):** the remaining caller-contract `@panic`s in production code are gone. `Server.init`/`Client.init` keep their signatures: options no connection can use (zero `read_buffer_size`, overflowing buffer sums, `pool.max_idle_total` over 4096) are refused by `Server.bind` / every `Client` request (`request`, `requestPlain`, `requestStreaming*`, `connectH2c`) with the new `error.InvalidOptions`. `BindError` gains `InvalidOptions`, `AlreadyBound`; `ServeError` gains `NotBound`; `boundAddress` before `bind` returns the unspecified IPv4 address with port 0. `Client.Error` gains `InvalidOptions` and `BodyNotAllowed` (`requestStreaming*` with `options.body`). `serveStream`/`serveStep` with an empty `request_body`/`chunk` (or a `chunk` under 9 bytes with compression) answer 500 and close; a reader without a buffer closes. `PooledBuffers.provider` returns `error{SlabSizeMismatch}!` (`slabSize` saturates); `bufpool.BufferPool.init` returns `error{InvalidSlabSize}!`; `cleanPath` returns `error{NoSpaceLeft}!`; `h2_client.Session.readBody` with an empty buffer returns the new `Error.EmptyBuffer`; `client_proxy.Endpoint.writeAuthorization` returns `error.InvalidCredentials` for malformed hand-built userinfo; `ResponseWriter.init` with `accept_gzip` but no `gzip_scratch` does not compress. Tests.
+- **2026-11-07** — **Fix (no-consumer-panic, BREAKING in API):** nine caller-contract `@panic`s found by the 2026-11-06 mutation run are errors at the API boundary now. `h2.FrameHeader.encode` returns `error{FrameTooLarge}!`; the variable-length encoders (`encodeRawFrame`, `encodeData`, `encodeHeaders`, `encodePushPromise`, `encodeGoaway`, `encodeContinuation`) return the new `h2.EncodeError` and refuse a payload over 2^24-1 before writing (before, `@intCast` or the header encoder panicked); `parseFrame` answers a payload/header length mismatch with `FrameSizeError`; `encodeWindowUpdate` returns `WindowUpdateError` (`InvalidIncrement` for 0); `Connection.SendError` gains `WrongRole` (`startStream` on a server), `InvalidIncrement` and `WindowOverflow` (`sendWindowUpdate`, nothing written and no state change) and `FrameTooLarge`; `Connection.sendGoaway` returns `EncodeError`; a hand-set zero `remote_settings.max_frame_size` no longer spins `sendData`/`sendHeaders` forever. `h1.ChunkedWriter.init` returns `error{EmptyBuffer}!`; `proxy.ProxyHandler.init` returns `error{InvalidConfig}!` and `ProxyHandler.handler` without a context returns `error.MissingContext`; `Server.normalizePathInto` returns `error{NoSpaceLeft}!` (internal callers answer 414, unreachable after `checkOriginPath`); `gzip.initCompress` and `gzip.Scratch.begin` return the new `gzip.InitError` (`BufferTooSmall`). Tests.
+- **2026-11-07** — **TEST:** wave-2 mutation run, second pass (h2 side): the drain test now also pins a single GOAWAY whose last-stream-id never grows, the detached-stream test keeps the stream across a hook round while the server drains, and a new test shows the server closes on its own after answering the peer's GOAWAY instead of reading again. No production code changed.
+- **2026-11-07** — **TEST:** whole-module mutation run, wave 2 (h2 side; 420 mutants in one ReleaseSafe schemata build: the wave-1 survivors of `h2_server`/`h2_upstream`/`hpack` and every "survivor + new test" id re-placed, a full condition pass over `h2_client`, and hand mutants for switch arms, window/length arithmetic, error maps and state assignments in `h2`/`hpack`/`h2_server`). New tests: §8.2.1 edge bytes, empty trailer names, connection-specific response fields, `te`, detach (exact credit, unknown/closed ids, refusals, a reset of another stream, peer GOAWAY and own drain), server drain (refused newer stream, close without waiting), dispatcher (handler cap, `.close`, worker released at exit, request index), `on_error` kinds, `Connection: close` as GOAWAY, `BodyLimit` seeing the h2 content-length, response octet order past the hold buffer, streaming budget edges, a HEADERS flood on a reset stream, the §7 error-code table, conn WINDOW_UPDATE as progress, `crossorigin` CTL/0x80 edges, `h2_client` (shutdown, TE/User-Agent, shut window, headerless response, 1xx, GOAWAY edges, stream errors, buffer reclaim) and `h2_upstream` (max_backends, TLS without dialer, re-dial after GOAWAY, non-dead errors). No production code changed.
+- **2026-11-07** — **TEST:** whole-module mutation run, wave 2 (REST side: proxy, Client, Server outside the wave-1 ranges, root, helpers, client_proxy, gzip, servecontent, problem, burn calls): 854 mutants in one ReleaseSafe schemata build (+10 burn mutants in a ReleaseFast build); 619 killed (114 of them only by the new tests), 43 argued equivalent, 24 panic-contract guards left to the no-panic work, 168 undecided. New tests: proxy setXForwarded / rewrite hook origin-form / Via and Content-Length on the backend wire / upgrade token / post-head failure / h2 backend target, method, scheme and hostile response fields / allocation failure is no 502 (a raw TCP and a raw h2 backend); helpers redirect limits, hidesAuthority, isRelativePath, validEscapes, cleanPath, basicAuth boundaries; root Url ports and resolveLocation limits; Client redirect loop, stale-retry boundary, pool origin isolation, keep-alive eligibility, getAlloc status range, truncated gzip bodies; Server redirect status range, header table cap, Trailer lists, drain cap, tunnel status; client_proxy and gzip PaddedSource edges.
+- **2026-11-06** — **TEST:** whole-module mutation run over 25 production files (2251 mutants in one ReleaseSafe schemata build; 1832 killed, 93 survivors got a new test, 58 argued equivalent, 36 comptime-only, 11 panic-contract guards, 25 open, 195 not yet decided -- mostly `h2_server`, `helpers`, `Server` outside the request head, `Client`, `h2_upstream`, `gzip`): new tests for h1 (bare-LF two-byte line, quoted-pair bytes, empty chunked drain, status digits), body (trailing backslash), form (cap boundary, empty boundary, gunzipped body), multipart (next after done), hpack (Huffman limit and EOS in both nibbles, NUL, hand-built list free), h2 (padded frames, max frame length, recv compaction, preface, PRIORITY scope, window boundary, retired-stream sends, request-head rules), hostguard ports, HTTP-date separators, conneg weights and bare `q`, proxy `Headers`/`buildAuthority`/`originForm`, absolute-form targets, `validateOrigin`. No production code changed.
+- **2026-11-06** — **Fix (delta audit G):** a body drain whose sink fails part-way (socket, chunker, gzip) now marks the `ResponseWriter` `failed`. Before, a `BodyTap` had been shown bytes that also stayed in the buffer, so `idempotency` recorded a doubled body after a client drop (4096 + 1 + 4096 bytes replayed). Such a connection now always closes. Test.
+- **2026-11-06** — **TEST:** delta audit of `ResponseWriter.BodyTap` (audit G): 8 mutants over `tapDrain`/`bufferedBody`, all killed; new test: a multi-slice drain (`writeVecAll`) and a zero-splat drain (`writeSplatAll(.., 0)`) are observed exactly, splat 3 included.
+- **2026-11-06** — **Added:** `ResponseWriter.BodyTap` and the `body_tap` field (default null): an observer shown, in order, the plain body bytes the writer drains out of its buffer (before content coding and framing), on h1 and h2 alike; `ResponseWriter.bufferedBody()` returns the bytes still buffered. The interposition seam for `idempotency`'s transparent response capture. Unused it costs one null check per drain (a response that fits the buffer never drains before `end`) and 8 bytes of writer.
+
+- **2026-10-31** — **CONSUMER-VISIBLE (behaviour, from the network-monitor consumer's move to `http.Server`):**
+  - `reuse_address` defaults to **true** and means SO_REUSEADDR only (Go's listener): a restart binds over TIME_WAIT, a second instance still gets `AddressInUse`. On Linux `bind` makes the socket itself, since std's `listen(.reuse_address)` sets SO_REUSEPORT too. New `reuse_port` (default false) is the old `reuse_address = true`; `accept_threads > 1` forces it.
+  - `idle_timeout_ms` no longer bounds the wait for the first request: that wait is bounded by `read_timeout_ms`, and `read_header_timeout_ms` runs from the connection's start (Go's `IdleTimeout` / `ReadHeaderTimeout` split).
+  - A connection whose task cannot be spawned (`Io.Group.concurrent` fails) is dropped and reported as `server_failed` with the error, no longer served on the accept loop (one keep-alive client held the only accept thread). `serve_inline_without_concurrency = true` keeps the old behaviour for an `Io` with no concurrency.
+  - **`ErrorKind` gained `timed_out`** (an exhaustive `switch` must add it): a connection a deadline ended is reported once through `on_error`, with the peer and the phase as `err` (`NoRequestTimeout`, `IdleTimeout`, `HeadTimeout`, `BodyTimeout`, `WriteTimeout`, `ResponseTimeout`, h2 `ReadTimeout`).
+  - Additive: `HostGuard` — a `Host` allowlist against DNS rebinding (Django `ALLOWED_HOSTS`; IP literals and `localhost` pass by default, `.example.org` allows subdomains, `deny` answers 421).
+  Five SPEC backlog entries closed.
+
+
+- **2026-10-28** — **Fix (no-panic sweep, BREAKING in behaviour):** no consumer-reachable panic or unbounded buffer (sweep of every pub entry point). Peer data: `conneg.negotiateLanguage` overflowed a `u8` on an `Accept-Language` range with ≥ 255 `-` (now saturating); `ResponseWriter.setHeader` (and `setHeaderStatic`/`HeaderValue`/`addSetCookie`) now refuses EVERY control byte, not only CR/LF/NUL — a reflected `%01`/DEL tripped the h2 framer's assert (panic in ReleaseSafe), the same predicate as the inbound parser (Go's rule), so the proxy answers such a backend field with 502; concurrent dispatched h2 streams shared one gzip deflate state (data race) — each compressing stream now gets its own from its arena; `h2_server.Options.max_body_bytes` defaults to `1 << 20` (was unlimited: buffered h2 bodies grew until OOM on a BYO-TLS server); new `h2_client.Options.max_response_body_bytes` (default 64 MiB, `Session.awaitResponseCapped`, `h2_upstream.RequestParts.max_response_body_bytes`, the proxy passes `h2_max_body_bytes`) → `error.BodyTooLarge`; `h2.Connection.startStream` returns `error.StreamIdsExhausted` instead of overflowing the u31 id (h2_client maps it to `GoawayReceived`, the upstream pool redials); the request counter saturates; the client gives up after 8 interim 1xx heads (`MalformedResponse`); the proxy relays only statuses 200–599 (h1 101 as before); a zero-length END_STREAM DATA passes a non-positive send window; a HEADERS refused with a stream error is still HPACK-decoded (RFC 9113 §4.3); dynamic tables clamped to `hpack.max_table_size_limit` (1 MiB); `form` reads a declared body as it arrives. Caller contract (asserts → checked `@panic` with a message): zero `read_buffer_size` (Server, Client) or overflowing buffer sums, empty `StreamBuffers.request_body`/`chunk` (or < 9 bytes with compression), `PooledBuffers` over a pool of another slab size, `bind` twice / `serve` before `bind`, `normalizePathInto`/`cleanPath` short output, `ChunkedWriter`/`initCompress` buffers, h2 encode/window/settings contracts, `ProxyHandler.init`/`handler` misconfiguration, `requestStreaming` with a body, `Pool.init` idle cap, hand-built `client_proxy.Endpoint`; `MultipartRanges.writeBody` refuses `start > end`, `ResolvedRange.len`/`bodyLen` saturate; a failed encoder `begin` no longer leaves an undefined sink behind.
+
+- **2026-10-25** — **Fix:** `h1.ChunkedReader` answers a zero-limit read (`stream(w, .nothing)`) with 0. It called the connection reader with that limit, which a fixed source answered with EndOfStream (reported as a truncated body) and a source returning 0 left spinning forever inside the chunk body (audit 2026-10-25 L1; std's own callers never pass a zero limit, so no wire input reached it). Test: "audit h1: a zero-limit read of a chunked body returns 0 instead of spinning (L1)".
+
+
+- **2026-10-25** — **Added:** `h1.RequestHead.http2` (default false), set by the h2 server, so a handler or middleware can tell an HTTP/2 request from an HTTP/1.1 one (`accesslog` logs `HTTP/2.0` from it). Additive; no behaviour change.
+
+- **2026-10-25** — **Added:** `ResponseWriter.HeaderValue` (a header value checked once for CR/LF/NUL) and `ResponseWriter.setHeaderBorrowed(comptime name, value)` — `setHeaderStatic` for a run-time value the caller keeps alive until the response ends: no per-response check, no copy into `header_buf` (first user: `aaa-gate`'s 401 challenge and media type). **Faster, same bytes:** `writeHead` writes each header line with four `writeAll`s instead of `print`, and `validHeaderValue` checks 16 bytes at a time. Tests: borrowed replace/no-copy/HeadersSent, every bad byte at every position of lengths 0..40.
+
+
+- **2026-10-23** — **Added:** `Response.readAllAllocTimeout(gpa, max_len, timeout_ms)` — `readAllAlloc` under a deadline (`error.Timeout`), enforced like the client's other budgets (a concurrent task canceled at the deadline; unbounded without concurrency). For a caller that cannot let a peer that sent its head and stalls park the thread — `total_timeout_ms` ends with the head by design (first user: `acme`). Test against a peer that sends a head and goes silent.
+
+- **2026-10-23** — **Fix (performance):** `h1.ContentLengthReader` and `h1.ChunkedReader` (every h1 request/response body, also under `Server.BodyLimit` and `RequestBody.Capped`) refill the connection reader's buffer before serving a read smaller than it. Before, a handler reading a body in small slices (`readSliceShort(&buf)` with a 512-octet `buf`) made one `recv` of that size per call: Zig 0.17's `Reader.stream` hands a request straight to the inner vtable when nothing is buffered. h2 `StreamBody` gets the refilling `readVec` too (a lock pair per small read before). Regression tests count the source's reads (negative control: they fail without the fix). No API change.
+
+
+- **2026-10-20** — **CONSUMER-VISIBLE (behavior change, security):** `Client.request` now
+  refuses a redirect hop from `https://` to `http://` with `error.RedirectRefused`, before the
+  `http://` target is dialed. New `RequestOptions.allow_https_to_http_redirect` (default
+  `false`) restores the old behavior (that of Go `net/http`, curl `-L`, Python `requests`).
+  Credentials were already stripped on that hop; the response body and a replayed 307/308
+  request body were not protected. `requestPlain` is unchanged (it refuses `https://` on every
+  hop). Audit 2026-10-19 S4, owner decision 2026-10-20.
+
+- **2026-10-19** — **Fix:** (audit S11) two low-severity fixes, each with a regression test. (1) `redirectLocation` / `ResponseWriter.redirect`: a location that a browser reads as `//host` after dropping leading C0 controls/spaces and tab/CR/LF (`/<TAB>/evil.example`, `<0x01>//evil.example`) passed through unchanged (Go's `url.Parse` rejects it, so it counted as "absolute"); it is now `error.InvalidLocation`, like `/\evil`. A literal `//host` is still passed (the caller's explicit choice). **BEHAVIOURAL:** those inputs were accepted before. (2) `range.applyBounded`: the byte-sum guard added with `+=`; 16 ranges over a total near 2^64 wrapped (ReleaseFast) or panicked (safe modes); it saturates now.
+
+- **2026-10-19** — **Fix:** (audit O1) four h1 defects, each with a regression test. (1) `h1.ChunkedReader`: a failure is now final -- every later read repeats `error.ReadFailed`. Before, the reader resumed parsing behind the refused line, so after a handler `try`-propagated a body error into the automatic 500 the post-response drain decoded on (`40 \r\n0\r\n\r\nGET /x …` served `/x` as a pipelined request a front end had read as chunk data): request smuggling, also through `proxy` (its body relay fails the same way). (2) `h1.ChunkedReader`: a trailer field line ended by a bare LF is `malformed_chunk` (the head reader already refused it); accepted, `0\r\nX\n\r\n` ended the body where a CRLF-only parser is still in the trailer section. (3) `Server` h1: two `Content-Encoding` lines are one coding list and answer 415, as h2 already did; only the first line was read, so `identity` + `br` reached the handler as opaque coded bytes and `gzip` + `gzip` still gzipped once. (4) `Server.BodyLimit`: a body ending exactly at the cap is no longer refused when the reader's probe first reports no progress (a discard of 0 is asked again, as `RequestBody.Capped` does). **BEHAVIOURAL:** (2) and (3) refuse requests that were accepted before.
+
+- **2026-10-19** — **NO CONSUMER-VISIBLE CHANGE:** Deprecated std names replaced by their Zig 0.17 spellings (`mem.indexOf*` -> `mem.find*`, `fmt.bufPrint` -> `mem.print`, `fmt.allocPrint(a, …)` -> `a.print(…)`, `bufPrintSentinel` -> `mem.printSentinel`, `@intFromEnum` -> `@backingInt`); the old names are aliases, so behaviour is identical.
+
+
+
+- **2026-10-18** — Ported to Zig 0.17.0. `std.ascii.indexOfIgnoreCase` -> `findIgnoreCase` (Server.zig, gzip_interop.zig); `problem.write` and `Method.fromToken` iterate `field_names`/`field_values`; `gzip.initCompress`'s layout tripwire reads `@typeInfo(flate.Compress).@"struct".field_names` (std's field list is unchanged in 0.17); two chunked-body tests make their `chunk` constant `comptime`. SILENT: `Reader.allocRemaining(.limited(n))` now accepts exactly `n` bytes (0.16 failed at `n`), so `form.readBody` passes `cap` instead of `cap +| 1` (same accepted sizes as before); `Response.readAllAlloc` and the h2 proxy body cap now accept exactly `max_len` bytes, as their docs say (was one less).
+- **2026-10-18** — **Constant time, HPACK:** the encoder sends `authorization`, `proxy-authorization` and a `cookie` under 20 octets never-indexed by default (nghttp2's policy plus the proxy credential; `Encoder.Options.default_sensitive = false` restores indexing, as in Go's x/net/http2). A `sensitive` field's value now goes as raw octets even under `.auto`, because the Huffman encoder indexes its code table by each octet. Its name index is found by name alone, so the value never picks a hash bucket. Wire change: a repeated `Authorization` on one connection is no longer a 1-octet table hit, and a credential is sent ~25 % longer than its Huffman form. The decoder still walks what the peer Huffman-coded (documented).
+- **2026-10-18** — **Constant time, h1:** `isValidFieldValue` (every header value the client sends and the server and h2 paths accept) no longer indexes a 256-entry table by each byte. It uses 16-byte vectors plus overlapping SWAR words, and the path is chosen by the public length only. It is 1.5–7× faster than the table from 5 octets up and ~4 cycles slower below that (standalone A/B, ReleaseFast). A test checks every byte at every position for lengths 0–47 against the RFC 9110 rule.
+- **2026-10-18** — Backlog: header-value table and HPACK Huffman over credential headers are not constant-time (owner decision; pre-tag sweep).
+- **2026-10-18** — **Constant time:** `basicAuth` and `basicAuthHeader` use the constant-time `b64ct` module (new dep) instead of `std.base64.standard`: the Basic credentials carry the client password, and std's codec indexes its alphabet/decode table by each secret character. Results and the `null`/error returns are unchanged. Same for the outbound proxy credentials in `client_proxy.zig`: `Proxy-Authorization` base64 via `b64ct`, the `%XX` userinfo decode via a branch-free hex nibble (technique of `sessions/src/idhex.zig`, local copy), and the decoded password buffers are zeroed after use. The `secret-api-ok` note on `basicAuthHeader` stays (it excuses the missing burn, not the codec).
+- **2026-10-17** — sizeprobe: wires the root build's `zl_options` into its by-path `rsa` (`-Dprofile`, `-Drsa-max-modulus-bits`), so the probe measures a consumer's size profile too. Tool only.
+- **2026-10-17** — `error_headers`: the cap (`max_error_headers`, now 32) counts usable entries only — skipped ones no longer use slots; connection-specific headers HTTP/2 forbids (`keep-alive`, `upgrade`, `proxy-connection`, `te`) are skipped; `usableErrorHeaders` is an iterator.
+
+- **2026-10-17** — ADDED: `Options.error_headers` (and `StreamOptions` / `h2_server.Options`): headers on every response the server writes itself — its 4xx/5xx answers and the 500 that replaces a failed handler's response, h1 and h2 — so security headers reach them too (`security-headers` `SecurityHeaders.staticHeaders`). Managed/invalid entries are skipped; `max_error_headers` = 16; `errorHeaderUsable`.
+- **2026-10-17** — **BEHAVIOURAL, not breaking:** `application/openmetrics-text` is on the default gzip allowlist (`Compression.content_types`), so a `metrics` OpenMetrics scrape is compressed like a text-format one (promhttp gzips both).
+- **2026-10-17** — New public `writeHtmlEscaped` (re-export of the helper `http.Redirect` already used), so `staticfiles` stops carrying its own copy.
+- **2026-10-17** — `If-Modified-Since`/`If-Unmodified-Since` date parsing (`conditional.zig`) uses `datefmt.daysInMonth`/`ymdToEpochDay` instead of its own copies of the civil-calendar helpers. No behaviour change (same Hinnant algorithm; the HTTP-date grammar stays here).
+- **2026-10-12** — **Go's `ServeContent`, `DetectContentType`, `CrossOriginProtection` and
+  `ServeTLS`'s protocol choice, additive.** `http.serveContent(req, rw, bytes, opts)` answers an
+  in-memory representation the way `ServeContent` does (preconditions, `If-Range`, single and
+  multipart ranges, a range set larger than the body served whole, sniffed or given
+  `Content-Type`, exact `Content-Length`, HEAD). `http.detectContentType` is the WHATWG MIME
+  Sniffing algorithm with Go's result strings (`http.sniff`). `http.CrossOriginProtection` is Go
+  1.25's token-free CSRF guard (`check`, `deny`, trusted origins, a bypass predicate in place of
+  `ServeMux` patterns; `http.validateOrigin`). `http.serveByAlpn` hands a TLS-terminated connection
+  to the h2 or the h1 loop by its ALPN result. New Go oracle areas `sniff` and `crossorigin`; the
+  `serve` area also runs through `serveContent`. New fuzz harness `http-sniff`.
+
+- **2026-10-12** — **Client: HTTP/1.1 response trailers, Go's `Response.Trailer` on h1 too,
+  additive.** A chunked body's trailer section was read and discarded; `Response.trailer(name)`
+  now answers it once the body is read to its end, as it already did over h2. The section is
+  captured in what `max_head_bytes` leaves after the head (no new memory); lines past it are
+  dropped, still read off the wire, and flagged by the new `Response.trailersTruncated()`.
+
+- **2026-10-12** — **`http.httptest`: Go's `httptest.ResponseRecorder`, socket-free (S2 survey
+  R10), additive.** `httptest.record(gpa, opts, wire, .{})` serves canned request bytes through
+  `Server.serveStream` and returns a `Recording`: every response parsed (status, head, decoded
+  body, trailers, its raw bytes, `complete`), `only()` for the one-request case, `tunnel` for the
+  bytes after a 101 or a CONNECT 2xx. Output bounded by `Config.max_output_bytes`
+  (`error.OutputTooLarge`).
+
+- **2026-10-12** — **Every method token reaches the handler, Go's `Request.Method` (S2 survey R9).
+  BREAKING (enum):** `http.Method` gains `.connect`, `.trace` and `.other` — an exhaustive
+  `switch` over it needs the new arms (every in-repo one had an `else`). An unknown method is no
+  longer 501 on h1 or h2: it is `.other`, named by the new `Server.Request.method_token` /
+  `methodName()`; `Method.fromToken`. h1 CONNECT in authority-form (`CONNECT host:port`, no Host
+  needed, `path` empty) and the new `ResponseWriter.tunnel(status)`: a 2xx without framing headers,
+  then `Request.upgraded` is the connection (Go `Hijack`). Authority-form for any other method,
+  `CONNECT *`, a path or userinfo in the authority: 400. h2 CONNECT: 501. Client:
+  `RequestOptions.method_token` sends `.other` (h1 and h2); `.connect` and a token on a standard
+  method are `InvalidHeader`. `h2_client` options and `h2_upstream.RequestParts` carry
+  `method_token`. Reverse proxy: relays an extension method, answers CONNECT 501
+  (`ForwardError.MethodNotSupported`). New fuzz harness `http-server-dispatch`.
+
+- **2026-10-12** — **Client: HTTP/2 over TLS by ALPN, Go's `Transport` with `ForceAttemptHTTP2`
+  (S2 survey R8), opt-in, additive.** `Client.Options.http2 = .alpn()` (null, the default, offers
+  no ALPN and links no h2 code): every `https://` dial offers `h2` and `http/1.1`, and where the
+  server picks h2, `request`, redirects, `requestStreaming`, `decompress`, the cookie jar,
+  `max_conns_per_host` and the timeouts run over it with the same header rules as HTTP/1.1. New
+  `Client.Proto` / `Response.proto()` (`.text()` = Go's `HTTP/2.0`), `Response.trailer` (the h2
+  trailer section, after the body's end), `error.StreamReset`. A body left unread resets its
+  stream; the connection is pooled. One exchange per connection — no multiplexing yet (SPEC
+  Backlog). A request asking to upgrade always goes over HTTP/1.1. A response field that is not a
+  lowercase token, or carries a byte HTTP/1.1 cannot, is `error.MalformedResponse`. `h2_client`:
+  `Session.unreadLen`. Interop lane: phase `alpn` (Go net/http over TLS, needs `go`).
+
+- **2026-10-12** — **Fix, `h2.Connection` (client and server): frames in flight for a stream we
+  reset stalled the connection.** DATA for a stream we had reset was answered with one more
+  RST_STREAM per frame, and its connection-window charge was never given back: one abandoned h2
+  response shut the connection window for every other stream, until the peer's stall timeout cut
+  the connection. Now, per RFC 9113 §5.1 and §6.9, frames for the last 32 streams we reset
+  (`sendRstStream`, or a stream error answered after `recoverStreamError`) are ignored. A trailer
+  block on such a stream is still HPACK-decoded, so the shared table stays in step. DATA that is
+  thrown away on any path is credited back with a connection WINDOW_UPDATE at once. h2spec stays
+  145/145.
+
+- **2026-10-12** — **Client: `pool.max_conns_per_host`, Go's `Transport.MaxConnsPerHost` (S2 survey
+  R8b), additive.** 0 (default) = unlimited as before. Set, an origin's h1 connections — dialing,
+  in use and idle, with pooling on or off — stay at or under the cap: a request at the cap takes a
+  connection released to the pool or dials once one closes, waiting at most `total_timeout_ms`
+  (`error.Timeout`). An upgraded (`101`) connection counts until `Response.deinit`; h2 sessions
+  are not counted. Held to Go by the oracle area `max_conns`.
+
+- **2026-10-12** — **Client: transparent gzip, Go's default `Transport` behaviour (S2 survey R8a),
+  opt-in, additive.** `Client.Options.decompress = .gzip(max_bytes)` (null, the default, keeps
+  `Accept-Encoding: identity` and links no decoder): a request without a caller `Accept-Encoding` or `Range`, not HEAD,
+  asks for gzip, and a `Content-Encoding: gzip` answer that may have a body is decoded —
+  `Response.reader` yields the plain bytes, `Response.header` no longer shows `Content-Encoding`/
+  `Content-Length`, `Response.uncompressed` is set. Every member's CRC-32/ISIZE is checked and
+  concatenated members are decoded; a corrupt, cut or trailing-garbage body reads as the new
+  `error.CorruptGzip`, a body past the cap as `error.BodyTooLarge`. `requestStreaming`'s `Upload`,
+  `getAlloc`, `getToFile` decode too. Doc fix, `gzip.skipGzipHeader`: Go's reader does check the
+  header CRC-16 (FHCRC), which this one skips. Fix, `sizeprobe/build.zig`: it no longer built
+  (tlsclient and x509 had gained `p256`), so `check-http-sizeprobe` failed on any run.
+
+- **2026-10-12** — **Reverse proxy: Go's `ReverseProxy` hooks, streaming flush, Upgrade passthrough
+  (S2 survey R7); fixes.** `proxy.Config.rewrite` / `modify_response` / `error_handler` with
+  `ProxyRequest` (backend, path, query, `headers`, `setXForwarded`), `ProxyResponse` (status, `rw`,
+  body), `Failure` and `ForwardError`; with `rewrite` set the client's `Forwarded`/`X-Forwarded-*`
+  are removed and only `setXForwarded` adds them (Go's `Rewrite` rule). `Config.flush` (`Flush.auto`
+  = Go: SSE and undeclared-length responses flushed per read; `.immediate`). A request asking for an
+  upgrade (WebSocket, …) is carried to an h1 backend and the connections spliced after its `101`.
+  New in `Server`: `Request.upgraded(rw)` / `Upgraded` (Go `Hijack`: the connection after a 101,
+  HTTP timeouts lifted). New in `Client`: a caller's `Connection: Upgrade` + `Upgrade` are sent
+  (they used to be dropped), `Response.upgraded()` / `Upgraded`. **Fix, `proxy`:** a streaming
+  response (SSE, chunked) used to wait in the writer's buffer until it filled or ended; a client's
+  own `X-Forwarded-Proto`/`X-Forwarded-Host` used to ride in front of the proxy's (a backend
+  reading the first line took the client's claim). **Behaviour change, `proxy`:** gateway failures
+  now `reset` the response before answering (they did only for unrelayable headers).
+
+- **2026-10-12** — **Request forms, Go's `ParseForm`/`FormValue` family (S2 survey R4), additive;
+  fix in `multipart`.** New `http.form`: `Form.parse(arena, req, limits)` reads the query, an
+  urlencoded body (POST/PUT/PATCH) or a multipart body (any method) by Go's rules and precedence,
+  with `value`/`postValue`/`values`/`file` and a `malformed` flag where Go's `ParseForm` returns an
+  error; `form.encode`/`encodeAlloc`/`escape` write a form body as Go's `Values.Encode`/`QueryEscape`.
+  New `body.checkMediaType` (Go's strict `mime.ParseMediaType` verdict). **Fix, `multipart`:** a
+  `Content-Disposition` with a valueless or unterminated parameter now loses its `name`/`filename`
+  (Go reads no parameters from it; we used to take the name), and one repeating a parameter with
+  the same value keeps them (Go accepts it; we used to drop them).
+
+- **2026-10-12** — **Graceful shutdown, Go's `Shutdown`/`Close` (S2 survey R1), additive.**
+  `Server.shutdownGraceful(timeout_ms)` (idle connections closed, requests in flight finished with
+  `Connection: close`, HTTP/2 GOAWAY NO_ERROR and its open streams finished; `error.DeadlineExceeded`
+  when connections outlive the timeout), `Server.close`, `isDraining`, `setKeepAlivesEnabled`,
+  `registerOnShutdown`. `Server.Deadlines` (R2, unreleased) is now `Server.ConnControl` and
+  `StreamOptions.deadlines` is `StreamOptions.control`. **Fix, h2:** a stream opened above the
+  last-stream-id of a GOAWAY we sent is refused (REFUSED_STREAM, §6.8); it used to be served,
+  so a peer could hold a closing connection open. `shutdown()` keeps its meaning (stop accepting).
+
+- **2026-10-12** — **Go's server timeouts (S2 survey R2).** New `Options.read_header_timeout_ms` (Go
+  `ReadHeaderTimeout`), `idle_timeout_ms` (Go `IdleTimeout`) and `response_timeout_ms` (Go
+  `WriteTimeout`), all absolute and off by default; `Request.setReadDeadline` / `setWriteDeadline`
+  (Go `ResponseController`) for a handler that needs more or less time; `StreamOptions.deadlines` /
+  `Server.Deadlines` carry them (null socket-free). **Behaviour change:** `request_timeout_ms` now
+  starts at the request's first byte instead of before the keep-alive wait, as Go's `ReadTimeout`
+  does. The wait is still bounded by `read_timeout_ms` (10 s default) or `idle_timeout_ms`; a server
+  that relied on `request_timeout_ms` to close idle connections sooner than `read_timeout_ms` should
+  set `idle_timeout_ms`.
+
+- **2026-10-12** — **`on_error` failure observer (Go `ErrorLog`, S2 survey R5), additive.**
+  `Server.Options.on_error` / `StreamOptions.on_error` / `h2_server.Options.on_error` with
+  `Server.ErrorKind` (`handler_failed` with the handler's error, `request_refused` with the status
+  answered, `server_failed`, `accept_failed`). h1 and h2 report the same request the same way (a body
+  over a cap is `request_refused` 413 on both). Null by default: nothing changes for existing callers.
+
+- **2026-10-12** — **Handler helpers at Go parity (S2 survey R3), additive.** `ResponseWriter.addHeader`
+  / `getHeader` / `delHeader` (Go `Header.Add/Get/Del`), `redirect` (Go `http.Redirect`: relative
+  locations joined to the request path and cleaned as `path.Clean`, non-ASCII percent-encoded in the
+  header, the HTML body on GET; stricter than Go: a location resolving to `/\host` is
+  `error.InvalidLocation`), `writeError` / `notFound` (Go `http.Error`/`NotFound`),
+  `Request.headerAll` (Go `Header.Values`), `Request.basicAuth` + `http.basicAuth` /
+  `http.basicAuthHeader` (Go `BasicAuth`/`SetBasicAuth`), `Server.BodyLimit` (Go `MaxBytesReader`).
+  New Go oracle area `helpers` (`tools/go_oracle/helpers.go`), new fuzz harness `http-helpers`.
+
+- **2026-10-12** — **Behaviour change + source break, Go parity (S2 survey R6).** (1) `multipart`: a
+  `Content-Disposition` that names any parameter twice (case-insensitive) is dropped as a whole — the
+  part has no `name`/`filename` — as Go's `mime.ParseMediaType` refuses it; two parsers can no longer
+  read two field names out of `name="email"; name="admin"`. A form that sent such a header now loses
+  that field's name. (2) `multipart`: a quoted `name`/`filename` has its quoted-pairs unescaped
+  (`name="a\"b"` → `a"b`; a backslash before a non-tspecial stays, as in Go). It is done in place, so
+  **`multipart.parse` takes `source: []u8`** (was `[]const u8`); a caller with a read-only buffer
+  copies it first. The streaming `Reader` is unchanged for callers. New
+  `body.ContentType.paramUnescaped(name, out)`. (3) server: an HTTP/1.0 request with `Connection:
+  keep-alive` keeps the connection (RFC 9112 §9.3), and the response says `Connection: keep-alive`;
+  a body with no known length still closes. Docs: the client cookie jar, `addSetCookie` and the lazy
+  `100-continue` were described as missing/eager; corrected.
+
+- **2026-10-11** — fix: a truncated gzip request body (inbound decoding, opt-in via `max_decompressed_request_bytes`) no longer aborts the process. std 0.16's `flate.Decompress` hits `unreachable` when its input ends inside a block — any proper prefix did it. The decoder now reads the body and then zeros (`gzip.PaddedSource`), and `GunzipBody` refuses (500, as for any undecodable body) a read whose decoding used a byte past the body, withholding its bytes; a body missing only (part of) its trailer is refused too, also with `verify_inbound_trailer` off. h1 and h2. `DecodeScratch` grows by 1 KiB (`DecodeScratch.start`).
+- **2026-10-11** — perf: `gzip.initCompress` resets the 64 KiB deflate hash head with a volatile 32-byte vector loop instead of `@splat`, which Zig 0.16 lowered to its byte-wise compiler_rt memset (~16 % of a websocket permessage-deflate message's compression). State is byte-identical to std's `Compress.init` (existing field-by-field test).
+- **2026-10-10** — Comparative benchmark `tools/bench.zig` (`zig build bench-http`, kept instrument kind 3): card Performance 0.13–0.32× Go net/http, measured on a quiet host. Tooling only, no code change.
+
+- **2026-10-09** — tests: deterministic fuzz driver `HTTP_FUZZ` over the existing harnesses (range, content-type,
+  urlencoded, h1 request/response head and chunked, multipart parse/stream, hpack block/huffman, h2 parseFrame/recv).
+
+- **2026-10-09** — **Fix, https dial: no copy of the TLS session keys on the dead stack.** The dial
+  now uses `tlsclient.Client.initInto`, which writes the established session (application traffic
+  keys) straight into the connection; `init`'s by-value return left a copy in dead frames
+  (tlsclient stack probe). No API or behaviour change.
+
+- **2026-10-07** — **Fix (behaviour change), `h1.ChunkedReader` reads chunk extensions.** Everything
+  after the first `;` on a chunk-size line used to pass unread, so a bare CR, a control byte or an
+  unterminated quoted-string inside an extension decoded clean -- room for a parser in front to read
+  the same line differently. The rest of the line must now be RFC 9112 §7.1.1 `chunk-ext` (token
+  names, token or quoted-string values, BWS inside), or the body fails `malformed_chunk`.
+  Whitespace between the size and the first `;` stays refused, as Go's server refuses it (go oracle
+  `chunk-ext-ws` agrees). Extensions are still ignored once valid.
+
+- **2026-10-06** — The CPython / sseclient-py / httpx-sse anchors moved out of the module (CONVENTIONS §9:
+  a module spawns no foreign toolchain — `check-module-purity` was red on `main` from `7af4c581`):
+  they are now `zig build interop-http -- --phase problem|sse` (`tools/oracles.zig`), which freeze what
+  the oracles accepted into `src/problem_oracle_vectors.zig` / `src/sse_oracle_vectors.zig`; the module
+  replays those bytes (`src/problem_oracle.zig`, `src/sse_oracle.zig`) with no Python. The LIVE gzip
+  test keeps curl and gzip(1) (peers, not toolchains) and drops its CPython decoder. Tests only.
+- **2026-10-06** — **Evidence MIXED → EXTERNAL.** SSE gained a LIVE anchor (`src/sse_interop.zig`: our
+  server's event stream, fetched by curl, dispatched by sseclient-py and httpx-sse and held to the
+  WHATWG §9.2.6 parsing rules over 27 events — CR/CRLF normalisation, leading spaces, NUL, 10 KiB
+  data, sticky ids, retry; no defect; httpx-sse's dispatch of comment-only blocks listed as its
+  own departure). With the conneg, gzip, problem and reverse-proxy anchors above, no path of the
+  module is judged by itself alone any more.
+- **2026-10-06** — **`reasonPhrase` covers the IANA HTTP Status Code Registry**, found by the new LIVE
+  CPython check of `problem` (`src/problem_interop.zig`: 625 documents `json.loads`-parsed with
+  RFC 9457 member types, `detail` decoded exactly as CPython's `decode("utf-8", "replace")` across
+  Unicode table 3-8 / overlongs / surrogates / every C0 control / 600 random byte strings — no
+  defect there; teeth: CPython must refuse a raw control character and raw invalid UTF-8). 21 codes
+  had no phrase, six of them RFC 9110's own (203, 205, 300, 305, 402, 407): their status line went
+  out as `HTTP/1.1 402 ` and an `about:blank` problem carried no `title`. **BEHAVIOURAL:** those
+  status lines now carry the registry phrase. 418 and 510 stay phrase-less (registry: unused /
+  obsoleted).
+- **2026-10-06** — **`proxy`, from the Go oracle's new `rproxy` area** (37 cases: Go's
+  `httputil.ReverseProxy` and `ProxyHandler` between a raw client and a raw backend; what reaches
+  the backend and what reaches the client compared after normalisation). **BEHAVIOURAL fixes:**
+  (1) a repeated backend response field kept only its LAST line (`setHeader` replaces by name) —
+  two `Set-Cookie` lines reached the client as one; now `Set-Cookie` lines are relayed each
+  (`addSetCookie`) and other repeated fields joined with commas, on the h1 and h2 paths;
+  (2) only the first `Connection` line was honoured, so a field named in a second one leaked
+  through (both directions); (3) the client's `X-Forwarded-For` line was forwarded AND folded into
+  the new chain (two fields upstream), and only its first line was folded; now every line joins
+  the one chain; (4) an `X-Forwarded-For` the client listed in `Connection` still seeded the chain.
+  Judged divergences: no `TE: trailers` upstream (this proxy relays no trailers), every `Proxy-*`
+  dropped.
+- **2026-10-06** — **`conneg`, from a new Werkzeug + python-mimeparse oracle** (`src/conneg_oracle.zig`,
+  `tools/conneg_oracle/gen.py`; 66 Accept, 20 Accept-Language, 18 Accept-Encoding cases, every
+  divergence judged against RFC 9110). **BEHAVIOURAL:** (1) a comma inside a quoted-string parameter
+  value no longer ends an `Accept` element (`foo="a,b"` was split in two); (2) a media range's
+  parameters must be on the offer — `text/html;level=1` no longer admits a bare `text/html`, and a
+  range with parameters outranks the same range without (`MediaRange.specificity` can now return 3),
+  exactly RFC 9110 §12.5.1's example table; offers may carry parameters; (3) `*/subtype` is refused as
+  a media range. No in-repo or known consumer negotiates media types (the web-server consumer uses `encodingQuality` only).
+  `body.indexOfUnquoted` is now public. Gzip responses gained a LIVE anchor
+  (`src/gzip_interop.zig`: curl/zlib, gzip(1), CPython decode levels 1/6/9 on HTTP/1.1 and h2c, and
+  refuse a flipped CRC-32 or ISIZE).
+
+- **2026-10-05** — **Client cookie jar seam** (`Options.cookie_jar`, `Client.CookieJar`, Go's
+  `http.CookieJar` shape): the jar is asked for every request's cookies and handed every response
+  head, redirect hops included (a session cookie set on a 302 rides the next hop); a caller's own
+  `Cookie` header is kept and the jar's cookies appended to it in one field. `cookies.Jar` is the
+  implementation (in the `cookies` module, which depends on this one). Default: none.
+- **2026-10-05** — **Client outbound proxy** (`Options.proxy`, `Client.Proxy`, `Proxy.fromEnviron`):
+  `http://` through a forwarding proxy in absolute form, `https://` through a `CONNECT` tunnel, Basic
+  `Proxy-Authorization` from the proxy URL's userinfo, Go's `ProxyFromEnvironment` selection rules
+  (checked against Go by the oracle's new `proxy` area, 63 cases). New `Error` members `BadProxy`
+  and `ProxyRefused` -- an exhaustive `switch` over `Client.Error` needs the two arms. Default
+  unchanged: no proxy.
+- **2026-10-05** — **Client, from the Go oracle's new `client` area** (64 responses against Go's
+  `http.Transport`; `src/go_oracle.zig`). **BEHAVIOURAL, not breaking:**
+  - `Client` refuses (`error.MalformedResponse`) a response whose `Transfer-Encoding` is not the sole
+    `chunked` on one field line (`gzip, chunked`, `chunked, gzip`, `chunked, chunked`, two field
+    lines, `identity`, unknown codings), and any HTTP/1.0 response with `Transfer-Encoding` (RFC 9112
+    §6.1/§6.3). It used to frame `chunked`-anywhere as chunked and hand over a body still coded,
+    and to decode chunked on HTTP/1.0 -- a desync shape for anything that relays it (`proxy`).
+  - `Client` unfolds obs-fold in a response head instead of refusing it (RFC 9112 §5.2: a user agent
+    MUST replace it with SP). New `h1.unfoldObsFold` (in place, length-preserving); the server side
+    still refuses obs-fold in requests.
+  - `h1.ResponseHead`: new `has_transfer_encoding`; `chunked` now means the sole token on the only
+    line, as in `RequestHead`.
+- **2026-10-05** — Go's standard library as a differential oracle (`tools/go_oracle/`, replayed by
+  `src/go_oracle.zig`; `zig build interop-http -- --phase go` re-takes it). Fixes it found:
+  - **h1, request smuggling:** `Transfer-Encoding` over two field lines is the same list as on one
+    line (RFC 9110 §5.3) and is now refused the same way; `gzip` + `chunked` on separate lines used
+    to be framed as chunked.
+  - **h1:** an HTTP/1.0 request with `Transfer-Encoding` is answered 400 (RFC 9112 §6.1: faulty
+    framing) instead of being decoded as chunked.
+  - **conditional:** entity-tag lists split between tags, not on every comma (a comma is a legal
+    opaque-tag byte); `If-Match: "x,"v1"` no longer matches `"v1"`.
+  - **conditional:** `*` asks whether the representation exists. New `Validators.exists` (default:
+    a validator was given) -- a resource with only `last_modified` now passes `If-Match: *` and
+    fails `If-None-Match: *`; `.{}` still means "does not exist". **Behaviour change** for callers
+    that pass only `last_modified`.
+  - **conditional:** HTTP-dates check the month's length (`31 Feb` was 2 March).
+  - **multipart (both `parse` and `Reader`):** a part header line that is not `token ":" value`
+    (no colon, a folded continuation, whitespace before the colon) refuses the body with
+    `MalformedBody`; it used to be skipped, so a folded `Content-Disposition` lost its `name`.
+    **Behaviour change** for senders that fold part headers (no browser does).
+
+- **2026-10-04** — Fix (h2, found by h2spec 3.8/1 + 7/1): after a client's GOAWAY the session now
+  answers with its own GOAWAY(NO_ERROR) once the client's streams are served (RFC 9113 §6.8), and
+  `Server` closes h2c connections lingering (write side shut, at most 64 KiB of further input read
+  and dropped, then close). Before, a client that sent anything after its GOAWAY got a TCP reset,
+  which can discard frames it had not read yet. `h2_server.serveStream` callers own their transport
+  and its close; the doc now says to linger the same way. New `tools/interop.zig`: h2spec against
+  the shared h1/h2c `Server` and against `serveStream` alone, 145/145 both.
+
+- **2026-10-01** — **The two `live:` tests left `test-http` for `tools/live.zig` (`zig build
+  live-http`).** A GET of https://example.com and a plaintext request that may redirect. Without a
+  route to the internet both timed out and SKIPPED, so `test-http` was green while doing less —
+  measured in a private network namespace, where they were the only difference in 631 tests.
+  `check-interop` compiles the program; no lane runs it (`CONVENTIONS.md` §9, as `dns` did on
+  2026-09-09).
+- **2026-10-01** — **Fix: `h2_upstream.Pool` waits on its session and dial locks through the
+  `Io`.** They are held across socket I/O (`awaitResponse`, a send, a dial) and were
+  thread-yielding spinlocks: under an `Io` that runs several tasks on one thread a waiter never
+  let the suspended holder run again. They are now `std.Io.Mutex` (the pool's `Client` always has
+  an `Io`). Found by the spinlock audit that followed the simio kv pilot.
+- **2026-10-01** — **Server timeouts are enforced through `std.Io`, not `poll(2)`.** The
+  read/write stall timeouts and the request/connection deadlines used to `poll` the raw socket
+  and read `clock_gettime` before every refill and write: invisible to any `Io` but the OS one
+  (under a simulator the poll saw an invalid descriptor and the server ran with no timeouts at
+  all), and not a cancelation point. Now each blocking read or write arms an atomic deadline and
+  one `Reaper` task per `serve` shuts down the sockets whose deadline passed, at most one tick
+  late (a tenth of the shortest timeout, 1..100 ms). One `poll` syscall per refill and per write
+  is gone; the price is one task per server. An `Io` without concurrency serves without timeouts
+  (it already served such connections inline). New tests: the reaper's sweep (expired vs. not
+  yet), a stalled write, and an integration test for `write_timeout_ms`, which had none. Piloted
+  under simio (`simio/src/pilots/http.zig`). Behavioural edge: a timeout now fires up to one tick
+  later than its nominal value.
+- **2026-09-30** — **h2: a stream's `ResponseWriter` lives in the stream's arena, not on the
+  serving task's stack.** `Session.serveJob` built it with `init` (return by value), so its frame
+  held the ~6 KB writer (`header_buf` alone is 4 KiB) twice -- the local and the temporary it was
+  copied from -- and was 15,064 bytes. It is now cut from the front of the per-stream slab the
+  scratch buffers already come from (no extra allocation) and initialised in place (`initAt`);
+  the frame is 2,664 bytes. On a fiber-per-connection server every connection kept the stack
+  pages that frame had touched, dead between requests: measured in the web-server consumer's h2 saturation lane,
+  anon memory 49.2 -> 37.4 KiB per connection, requests/s +15.6 % (cycles/request -13 %, the
+  6 KB copy and its cache footprint gone). No API change.
+
+- **2026-09-29** — **HPACK encoder: the dynamic-table search is two hash probes, not a scan.**
+  `Encoder.findField` compared every dynamic entry's name with `mem.eql` for each field (2.8 % of
+  the h2 saturation lane). The encoder's table now keeps two maps, name hash -> newest entry and
+  (name, value) hash -> newest entry, keyed by a per-entry sequence number (so §2.3.3 index
+  shifts and evictions need no re-numbering); a hit is verified against the entry's bytes and a
+  64-bit collision falls back to the old scan. The chosen indices, and so the encoded bytes,
+  are identical: exact match in the static table first, else the newest dynamic exact match,
+  name index = the static one, else the newest dynamic entry with that name. The decoder's table
+  is not indexed. No API change. Pinned by a differential test that keeps the old `findField` and
+  `encodeField` as oracles over random field sequences (evictions, table-size updates, sensitive
+  fields, Huffman on/off) and compares indices, table state and encoded bytes.
+
+- **2026-09-29** — **h2 DATA of 2 KiB or more is written to the connection's writer uncopied.**
+  New `h2.Connection.writeData(w, stream_id, data, end_stream)`: `sendData`'s checks, frame
+  split and flow-control/state accounting (one shared implementation), with each frame written
+  to a `std.Io.Writer` as its 9-octet header followed by the caller's own slice instead of being
+  appended to a list. `h2_server` uses it for a DATA payload of `direct_data_min` (2 KiB) or
+  more, after spilling the staged `wire` into the writer in the same critical section, so frame
+  order is unchanged; smaller payloads are staged as before. Frames on the wire are identical;
+  what changes is one `memcpy` of the payload fewer (the copy into `wire`), and over a buffered
+  TLS writer the payload now reaches the record body from the handler's bytes directly.
+
+- **2026-09-29** — **h2 decodes a gzip request body, as h1 does.** `h2_server.Options` gained
+  `max_decompressed_request_bytes` and `verify_inbound_trailer` (same meaning as on
+  `Server.Options`, which `connMain` now forwards to h2c): a `Content-Encoding: gzip` (or
+  `x-gzip`) request body reaches the handler's `req.reader()` decompressed through the same
+  `Server.GunzipBody`, buffered and `stream_request` bodies alike, with the same cap (over it:
+  413) and the same optional trailer check. Every other coding is still 415. The decoder's
+  ~68 KiB of working memory comes from the stream's arena, only for a gzip request, and is zeroed
+  after it. Behaviour change for a `Server` with decoding on: the gzip request h2 answered 415
+  since the entry below is now decoded, as h1 always did.
+
+- **2026-09-29** — **h2 refuses a request `Content-Encoding` it cannot decode, as h1 does.**
+  `h2_server` never looked at the request's `Content-Encoding`: a gzip PUT was a 415 on h1 and
+  reached the handler over h2 as the compressed bytes with the header attached — two protocol
+  front-ends, two meanings for the same request (found from the web-server consumer, research register H9). Now any
+  non-identity coding, a coding list, or two `content-encoding` fields answer 415 before the
+  handler. h2 decodes nothing inbound, so `gzip` is refused there even where h1 would decode it
+  (`max_decompressed_request_bytes`) — a refusal, never opaque bytes. Behaviour change for a
+  client that sent compressed bodies over h2.
+
+- **2026-09-28** — **Inbound gzip trailer verification, opt-in.** `Options.verify_inbound_trailer`
+  (mirrored on `StreamOptions`, off by default): checks the RFC 1952 trailer's CRC-32 and ISIZE of
+  a decompressed request body against the plain bytes actually produced, failing the body read on
+  a mismatch or a truncated trailer. std's `flate.Decompress` reads the trailer but never compares
+  it, so a corrupt-trailer body was accepted before this as long as the deflate stream itself
+  parsed — zlib, Go's `compress/gzip` and Python's `gzip` all refuse it. When on,
+  `Server.GunzipBody` decodes `.raw` deflate instead of `.gzip` and parses the header itself
+  (`gzip.skipGzipHeader` — FEXTRA/FNAME/FCOMMENT/FHCRC skipped in RFC order, a reserved FLG bit or
+  bad magic/CM refused) and checks the trailer once decoding ends (`gzip.checkTrailer`), CRCing the
+  plain bytes with the same `crc32` module the encoder side already uses. A behaviour change
+  (refuses bodies accepted before), hence off by default; no dedicated status for the refusal — it
+  falls through to the same generic 500 any other undecodable body already got. Additive.
+
+- **2026-09-28** — **Faster gzip, same bytes.** Response compression now runs std's deflate in
+  its `.raw` container and writes the gzip header and CRC-32/ISIZE trailer itself
+  (`Scratch.begin` / `Scratch.finish`, new), with the CRC from the new `crc32` module instead of
+  std's bytewise CRC (~14 % of deflate time at 16 KiB). The output is byte-identical to the old
+  `.gzip`-container encoder (tested over inputs, levels and write patterns). `Scratch` gains a
+  `member` field; code that drove `scratch.compress` with `initCompress(…, .gzip, …)` directly
+  still works unchanged. New dependency: `crc32`. The inbound decoder is untouched: std's
+  `flate.Decompress` never verified the gzip CRC, so there was nothing to speed up there.
+
+- **2026-09-28** — **Fix: `Options.inline_blocking` now keeps name resolution on the calling
+  thread too** (found by the web-server consumer). std's `HostName.connect` starts the lookup and the connects as
+  tasks of the `Io`, so with `std.Io.Threaded` they ran on the pool — outside a per-thread sandbox
+  — even with the option set. The client now resolves with `HostName.lookup` directly and tries
+  the addresses one after another (no parallel connect in this mode). No API change.
+- **2026-09-28** — `Client.loadCaBundle()` (eager CA load), `Client.CaBundle` shared between
+  clients via `Options.shared_ca` (borrowed), and `Options.inline_blocking` (blocking phases on
+  the calling thread, not the `Io` pool — for per-thread sandboxes; timeouts then only between
+  phases). The module doc now warns that those phases run on pool threads. Additive. Wanted by
+  the web-server consumer M11.8, which moved `ca_bundle`/`ca_scanned` between clients by hand.
+
+- **2026-09-28** — `ResponseWriter.bodyBytesSent`: body octets on the wire after any content
+  coding, without chunk framing (`%b`), for every body mode incl. chunked, compressed and
+  until-close; `h1.ChunkedWriter.payload_len` counts chunk payload. Additive. For accesslog and
+  metrics, which logged no size for streamed bodies.
+
+- **2026-09-28** — New `http.url`: query-string parameters (`param`, `paramRaw`,
+  `QueryIterator`, `decodeComponent`) and strict path percent-decoding (`decodePath` refuses
+  `%2F`, `%00` and malformed escapes), over `Request.query`/`.path`, into caller buffers.
+  Additive only. Wanted by the web-server consumer, which wrote its own (`src/inputs.zig`).
+
+- **2026-09-27** — **`multipart.Reader`: `multipart/form-data` streamed part by part.** Over a
+  `*std.Io.Reader` instead of a whole body in memory: `nextPart` yields the part's `name`,
+  `filename`, `content_type` and `headers_raw` (in a caller's `header_buf`, `header_buf_len` for the
+  default limits) and a `body` reader that ends at the next delimiter; `nextPart` again skips what
+  was left unread. Memory is one header block plus the underlying reader's buffer, which must hold a
+  delimiter (`boundary.len + 4`; `init` refuses a boundary it cannot hold, or one RFC 2046 forbids).
+  Same grammar, `Limits` and refusals as `parse`, plus `ReadFailed` for the underlying reader
+  (`StreamError`); a failed body read sets `Reader.err`. Failures are sticky. `parse` is unchanged.
+  Found by the web-server consumer (streamed form uploads, plan M11.5b).
+- **2026-09-27** — **h1 answers `Expect: 100-continue` lazily.** The interim `100 Continue` goes
+  out on the handler's first `Request.reader()` call, not before the handler runs (Go's
+  `expectContinueReader`), so a handler that refuses on its own terms -- a route's smaller body cap,
+  auth, a media type -- answers without having invited the body. A handler that never asks for the
+  body gets no 100 and its response closes the connection (`Connection: close`): the client may
+  still send the body, or may not. No 100 after the final head; none for HTTP/1.0 or a request
+  with no body. New `ResponseWriter.initAt` (in-place `init`; the serving loop uses it -- `init`'s
+  result went through a 6,192-byte temporary copy once the new state was added). Serving-frame
+  budget 16 → 20 KiB: ReleaseSafe measured 16,384 B before (exactly on the line) and 16,400 B after.
+  Found by the web-server consumer (per-route body caps, plan M11.5a).
+- **2026-09-26** — **`EncoderProvider` negotiates through its own `prefers` pointer; build one with
+  `EncoderProvider.init`.** The serving loops called `preferredBy` directly, which linked
+  `conneg` into every server that uses them, provider or not -- the web-server consumer's precompressed absence check
+  found it in a bare build. The rule is now a field set by `init` (no default: a default value is
+  compiled with the type, which the same check caught too). **BREAKING** for a provider built as a
+  struct literal an hour after it shipped: add `.prefers = EncoderProvider.preferredBy`, or use
+  `init`.
+
+- **2026-09-26** — **The serving loops negotiate a second coding next to gzip: `encoder_provider`.**
+  New `Server.EncoderProvider` (a `Content-Encoding` token, `acquire(ctx) ?Encoder`,
+  `release(ctx, Encoder)`) as `Options.encoder_provider`, `StreamOptions.encoder_provider` and
+  `h2_server.Options.encoder_provider`: `serve`, `serveStream` and h2 pick it per request when
+  `Accept-Encoding` gives it at least gzip's q-value (tie → it; absent header → nothing), acquire an
+  encoder only for a response past the eligibility gate, fall back to gzip or identity when none is
+  free, and release it when the request is over. Rides on `compression` (inert without it). No codec
+  is linked here. `ResponseWriter.InitOptions` gains `encoder_provider` and `accept_encoding`, and
+  `ResponseWriter.releaseEncoder` for an embedder driving the writer by hand. Not breaking.
+
+- **2026-09-26** — **`ResponseWriter.encoder`: a caller's content-coding in place of gzip.** New
+  `Server.Encoder` (a `Content-Encoding` token, `begin(ctx, dst, plain_len) -> *Writer`,
+  `finish(ctx)`) and `InitOptions.encoder`: an embedder that negotiated zstd or br itself gets the
+  gzip pipeline's gate, chunked framing, length enforcement, weak `ETag` and `Vary` for it. No codec
+  is linked here. ⚠ Breaking for code that touched the writer's fields directly:
+  `content_encoding_gzip: bool` is now `content_encoding: ?[]const u8`, the `body` tag `.gzip` is
+  `.encoded` (accesslog and metrics switch on it; updated), and `init` asserts
+  `accept_gzip ⇒ gzip_scratch` instead of `compression ⇒ gzip_scratch`.
+
+- **2026-09-25** — **`h2_server`: the codec's own error answers carry `date` and `server`.** The
+  400/413/500/501 an h2 stream gets without reaching a handler went out with `:status`,
+  `content-type` and `content-length` only, while h1's (`writeErrorResponse`) carry `Date` and
+  `Server` -- RFC 9110 §6.6.1 wants `Date` on a 4xx from a server with a clock. Both now come from
+  `Options.now` / `Options.server_name`, as on a handler's answer. Found by an embedder's h1-vs-h2
+  differential test.
+
+- **2026-09-25** — **`h2_server`: a handler's waits are cancelable with `Dispatcher.io`.** A handler
+  parked for flow-control credit or for more of its request body now returns on its `Io`'s
+  cancelation (e.g. an embedder's handler deadline) instead of waiting for the peer or for the
+  connection to end. A response already started is ended with `RST_STREAM(CANCEL)` and the
+  handler's write fails; a body read fails with `error.ReadFailed`. The connection stays up. The
+  session lock and the connection task's own waits stay uncancelable.
+
+- **2026-09-25** — **gzip responses no longer put the deflate state on the stack.** `flate.Compress`
+  is ~225 KiB and std's `Compress.init` returns it by value in an error union, so
+  `ResponseWriter.beginGzip`'s assignment was a stack temporary: 97 KiB of its frame in ReleaseFast
+  (now 88 bytes), and in Debug enough copies to overflow a 512 KiB fiber stack -- an HTTP/2
+  response through an embedder's fiber-per-connection server segfaulted inside `Compress.init`. New
+  `gzip.initCompress(c, output, buffer, container, opts)` builds it in place (std 0.16's `init`,
+  copied; the field list is checked at compile time and a test compares the result with std's
+  field by field). API otherwise unchanged.
+
+- **2026-09-25** — **https dials verify the server chain by RFC 5280.** The TLS client is now
+  `tlsclient` (std's `std.crypto.tls.Client` with the Certificate-message handling replaced by
+  `x509.verifyChain`), not std's own: std checks no basicConstraints (ziglang/zig #35877), so
+  anyone holding one valid certificate could impersonate any host to `http.Client` -- and to
+  `acme`, which dials through it. A chain std accepted is now refused
+  (`error.TlsCertificateNotVerified`) when an issuer is not a CA, a pathLen/keyUsage/
+  nameConstraints rule is broken, or the leaf's extKeyUsage excludes serverAuth. API unchanged;
+  the plaintext entry points still link no TLS (`check-http-sizeprobe`: 0 crypto symbols after,
+  193 before).
+
+- **2026-09-24** — **New `ResponseWriter.upgrade(protocol)`: `101 Switching Protocols` from a
+  handler.** `Connection` is a managed header `setHeader` swallows, so no handler could answer an
+  HTTP Upgrade before. `upgrade` writes the 101 with `Connection: Upgrade` + `Upgrade: <protocol>`
+  (plus the headers already set), flushes, and the h1 loop stops (`.close`) without reading
+  another request — the embedder then speaks the new protocol on the same reader, which may
+  already hold bytes the client pipelined behind its request. `error.Unsupported` on HTTP/2,
+  HTTP/1.0, HEAD, a request with a body and any writer the h1 loop did not build (new
+  `InitOptions.upgradable`, default false), leaving the response usable for an ordinary answer;
+  `error.InvalidHeader` for a protocol that is not `token ["/" token]`. Additive.
+
+- **2026-09-23** — **New `h2_server.Dispatcher.io`: concurrent h2 handlers on fibers of one
+  thread.** Without it the dispatcher mode's session lock and its two waits (flow-control credit,
+  the drain before the connection ends) yield-spin, which is right for OS-thread pools and a
+  deadlock when the tasks are fibers sharing the connection's thread (a fiber spinning on the lock
+  never hands the thread back to the fiber holding it across a socket write). With `io` set the
+  lock is a `std.Io.Mutex` and the waits a `std.Io.Condition`, so they park through that `Io`;
+  `spawn` may then start the task as a fiber of the calling thread. Every such wait is
+  uncancelable. `io = null` (the default) is unchanged.
+
+- **2026-09-22** — **New `http.problem`: RFC 9457 problem details**
+  (`application/problem+json`). `problem.write(w, Problem, extensions)` writes the
+  five standard members and then the fields of any struct value as extension
+  members, allocation-free, into a `std.Io.Writer`. `about:blank` with no `title`
+  takes the status code's reason phrase (§4.2.1); absent members are omitted;
+  an extension named like a standard member is a compile error. `type`, `title`,
+  `detail` and `instance` are written as valid UTF-8 whatever they hold — each
+  maximal invalid subpart becomes U+FFFD — because `detail`/`instance` routinely
+  carry request bytes and a client must be able to parse the error it gets
+  (`std.json` passes invalid UTF-8 through verbatim). `problem.Problem` is also
+  the `std.json` parse target on the client side. Anchored on the RFC's §3
+  example, byte for byte. Also removed a duplicated, detached copy of the `gzip`
+  doc comment from `root.zig`.
+
+- **2026-09-21** — **FIX (perf): the 60a08442 body-zeroing above used
+  `std.crypto.secureZero`, whose `@memset` over a `[]volatile T` cannot
+  lower to the ordinary `memset` intrinsic and so stores one byte at a
+  time — 5657 instructions to zero 4096 B in ReleaseFast. One of the six
+  call sites, `h2_server.zig`'s per-stream `body_scratch`, runs on *every*
+  h2 stream, GET included, and regressed a downstream server's h2 GET path
+  (no body to protect at all) by +13% total instructions, measured in a
+  same-day the web-server consumer perf audit (F1). Replaced with this module's own `zeroize`
+  (`src/zeroize.zig`): the same volatile, non-elidable stores, but 32
+  bytes at a time — 169 instructions for the same 4096 B. No behaviour
+  change; every site still zeroes the whole allocation it zeroed before,
+  verified by the same free-inspecting-allocator test from 60a08442.
+
+- **2026-09-21** — **Request bodies are zeroed before the h2 codec frees them.**
+  Three heap copies of a request body went back to the allocator intact: the
+  job's buffered body, the request arena's body scratch, and the connection's
+  raw frame buffer (`h2.Connection.recv_buf`, which also holds header blocks,
+  credentials included). All three are now `secureZero`ed first. Invisible in
+  a safe build, whose `free` clobbers the block anyway; in ReleaseFast the
+  bytes stayed. Test with a free-inspecting allocator, each fix red on its own
+  in ReleaseFast. ⚠ Not covered: copies an `ArrayList` leaves behind when it
+  grows by reallocating (an upload arriving in many DATA frames).
+
+- **2026-09-21** — **FIX (h2, crash): a header set with `setHeaderStatic` under a
+  mixed-case name took the process down.** Since the 2026-09-20 re-frame the h2
+  head lowers field names in the response writer's own storage, and asserted that
+  every name lived there. `setHeaderStatic` stores the caller's string literal
+  instead, so the first such header on an h2 response was an assert failure
+  (Debug, ReleaseSafe) or a write into read-only memory (ReleaseFast). Found by
+  the web-server consumer, whose GET-only server answers a POST 405 with `setHeaderStatic("Allow", …)`:
+  one h2 POST from any client ended the process. A static name is now lowered
+  into a copy in `header_buf`; a header table with no room left for it fails the
+  head (`WriteFailed`) like the ETag weakening beside it. h1 is unaffected — it
+  writes names as given. Regression test in `h2_server.zig`, red before the fix.
+- **2026-09-20** — **NO CONSUMER-VISIBLE CHANGE (h2):** `server_name` is checked
+  once per connection instead of once per field per response, and the per-field
+  §8.2.1 walk the h2 field sink did is now an assert. Both answers were already
+  settled by construction — `setHeader` is the only way into the header table and
+  rejects a non-token name or a CR/LF/NUL value at set time, and
+  `ResponseWriter.lowerName` lowercases what it forwards — so the walk was the
+  same question re-answered for every field of every response. What remains is
+  the one input that never passed through `setHeader`: a `server_name` that
+  cannot go on the wire is dropped once, at `serve`, and the response is served
+  without the banner rather than refused (a server that will not answer because
+  its own banner is malformed helps nobody). Measured: −92 instructions per
+  response; the assert block costs 15 in ReleaseFast, inside the instrument's
+  noise. The test that covered this moved with the behaviour and was re-verified
+  by mutation.
+- **2026-09-20** — **The h2 response head no longer travels as HTTP/1.1 text.**
+  `ResponseWriter` hands it to the h2 framer as (name, value) pairs through a new
+  `FieldSink`, instead of formatting a head the framer parsed straight back. The
+  wire is unchanged — the response heads of fourteen shapes (h2 and h1, HEAD,
+  gzip, 404, five routes) are byte-identical, all 186 h2 tests pass, and the web-server consumer's
+  conformance suite is 68/68 on both of its engines.
+  - **Measured, per response:** h2 goes from 19,358 to 13,670 instructions of
+    user-space code on a 480-byte body (**−29.4%**) and 25,094 → 19,123 on 32 KiB
+    (−23.8%); h2/h1 falls from 2.90x to 2.05x. On the web-server consumer's `h2sat` lane (TLS, 256
+    connections, saturating) the earlier prototype of this measured
+    **−13.1% instructions per request and +5.5% throughput**, with kernel
+    instructions per request unchanged, as expected — the work removed was all
+    in user space.
+  - ⚠ **A guard that used to be a side effect is now explicit.** `setHeader`
+    rejects CR/LF/NUL at set time and is the only way into the header table, so
+    nothing a handler sets can be malformed — but `server_name` comes from the
+    caller's options and never went through it. Serialising the head and parsing
+    it back used to catch that by accident. `sinkPut` now checks §8.2.1 for every
+    field it forwards (a value with CR/LF, or a name that is not a lowercase
+    token, refuses the head and closes), which costs 666 instructions per
+    response of the 6,354 the change saves. Two tests hold it, both verified by
+    mutation.
+  - **API:** `ResponseWriter.InitOptions` gains `field_sink` (default null =
+    today's text behaviour), and `ResponseWriter.FieldSink` is public. Nothing
+    existing changes shape; the h1 path is untouched and measures unchanged.
+  - Gone with it: the framer's staged-head buffer, `feedHead`, `max_staged_head`,
+    and the straddle test that covered the terminator search — the property it
+    tested no longer exists. Field names are lowered in `header_buf` by the
+    writer that owns that memory, asserted in place, rather than in the framer.
+- **2026-09-20** — **NO CONSUMER-VISIBLE CHANGE:** the h2 response path stops
+  paying for allocator bookkeeping it does not need. `serveJob` cuts the body
+  scratch, the response buffer and the framer's interface buffer from **one**
+  arena block instead of four separate `arena.alloc` calls (which also made the
+  arena take a second chunk from the gpa), the synthesized h1 request block is
+  allocated at the size its fields already imply rather than rebased as it
+  grows, and `hpack.Decoder.decodeBlock` sizes its two per-block lists from the
+  block length instead of doubling up from empty. Measured under callgrind on
+  the web-server consumer's h2 path, ReleaseFast, per response: **−1,000 instructions on a 480-byte
+  response (−4.9% of the user-space cost of the request) and −532 on a 32 KiB
+  one**; the h1 path is unchanged to within the instrument's ±0.2%.
+  - A new test with it: **the CRLFCRLF that ends the staged response head may
+    straddle two `feed` calls**, swept over every head length from 120 to 300
+    octets so each of the four possible splits lands on the framer's buffer
+    boundary in turn. Nothing covered that before — the default buffer hands the
+    whole head over in one call, and a 1-byte `response_buffer_size` does not
+    change that (measured; a mutant that dropped the carried state stayed green
+    under it).
+  - ⚠ Recorded because it was tried and is wrong: replacing the terminator
+    search with a byte-at-a-time state machine carried across calls **cost +531
+    instructions per response**. `indexOfPos` rescans from three octets back and
+    runs one scan per CR in the staged head, but those scans are vectorised and a
+    head is short enough that the vector wins outright.
+- **2026-09-19** — **A head whose every line ends in a bare LF now gets a 400. Until
+  now it got no answer at all.** `GET /q HTTP/1.1\nHost: x\n\n` has no CRLF anywhere.
+  Since the A1 http F4 fix (2026-09-11), a bare `\n` line correctly stopped ending
+  the head, but nothing rejected it either. `readHead` kept reading for a CRLF
+  terminator that never came, so the server held the connection until a deadline.
+  Found by the web-server consumer's conformance check `http/400-closes`, which is red on both of its
+  engines. Nothing was ever served, so this is not a smuggling hole.
+  - ⚠ **API: `h1.ReadHeadError` gains `MalformedHead`**, returned the moment a
+    head line ends in a bare LF. A consumer with an exhaustive `switch` over
+    `readHead`'s errors must add the arm. `Server` answers it with 400 and closes,
+    and `Client` maps it to `MalformedResponse`, as each already did for a parse
+    failure. It has to be an error because the alternative fails: if `readHead`
+    returned the block for the parse to reject, a bare LF in the terminator's
+    place leaves the block ending `\r\n\n`, and `ResponseHead.parse` accepts that.
+    F4's own test caught exactly this during the change.
+- **2026-09-18** — **NO CONSUMER-VISIBLE CHANGE:** `conneg`'s `Accept` and
+  `TokenList` iterators gain a test-only element counter (`void` outside a
+  test build, so the increment compiles to nothing there). The three G7
+  regression tests were opt-in ReleaseFast wall-clock benches
+  (`HTTP_BENCH_G7=1`) that the default gate never ran; they now assert that
+  `negotiate`/`negotiateLanguage`/`negotiateEncoding` examine at most N+1
+  elements of an N-element header (the old per-offer rescan examined
+  offers x N) and run in every mode. `HTTP_BENCH_G7` no longer exists.
+- **2026-09-18** — ⛔ **F14's per-connection arena pool is REVERTED.** `h2_server.serveJob`
+  builds an arena per request again, as it did before 2026-09-15. No API or wire change;
+  `Session` loses `spare_arenas`/`spare_arena_count`/`reuse_arenas`, and the F14 bench and its
+  tests go with them.
+  - **What it cost the only real consumer.** Measured 2026-09-18 on the web-server consumer's h2 saturation lane
+    (480 B body over TLS, 256 connections, two samples per arm, product tree held constant and
+    only the pool toggled): **+11.8 KiB of resident memory per connection** and **2.3× the
+    memory still held three seconds after every connection closed** (2 304 → ~5 200 KiB).
+    Throughput: no difference outside run-to-run spread, and the arm with the pool OFF was the
+    faster of the two samples.
+  - **What it bought, restated from the entry below.** 7 → 4 allocations per request, worth
+    16.5× behind `DebugAllocator(.{})` and **within noise behind `smp_allocator`** — the
+    original entry says so itself. `std.testing.allocator` IS a `DebugAllocator`, and
+    `example-apps/http-service` constructs one as a leak assertion, so the beneficiaries were
+    this repository's own test suite and demo apps. No deployed configuration reaches the fast
+    row: a service built in ReleaseFast gets `smp_allocator` from `std/start.zig`.
+  - **Why that is not a trade worth making.** A gate exists to test the product; it does not
+    get to shape it. Carrying a pool in shipped code because the test loop runs under a
+    debugging allocator charges every consumer for the convenience of this repository's own
+    gate — and the charge was never measured before it was made (the 2026-09-15 entry has
+    ns/req and no bytes). If the gate is slow, that is the gate's problem to solve in the gate.
+  - ⚠ **Before reinstating this, measure the memory cost against a real consumer first.** The
+    finding it came from stated no problem it solved: no gate timeout, no false failure, no
+    user report — only that h2 cost more CPU per request than h1 in an in-memory benchmark with
+    no syscalls and a debugging allocator underneath. The one full-gate timeout in that period
+    is recorded as a test-scaffolding defect, explicitly "not the client and not F14".
+
+- **2026-09-15** — A1 fix campaign, G13. Behavioural fix, no API change: the rest of the
+  local file-system calls around a transfer reported a cancelation as a file-system
+  failure, the same collapse G12 fixed for `putFile`'s file read. `putFile`/`putFilePlain`
+  mapped a cancel in `openFile` or `stat` to `error.ReadFailed`; `getToFile` mapped one in
+  `createFile`, in the file write inside `streamRemaining` or in the final `flush` to
+  `error.WriteFailed`. All five now return `error.Canceled` (`fsFailure` for the calls that
+  return their error, `fileWriteFailure` for the error parked on the `File.Writer`). Two
+  new tests put the cancel inside each call deterministically through an `Io` double that
+  parks one file operation; each site reverted on its own turns its case red.
+
+- **2026-09-15** — A1 fix campaign, full-gate timeout disposition. Behavioural fix, no API
+  change: `putFile`/`putFilePlain` reported a cancelation that landed in the upload's
+  LOCAL file read (the upload alternates file reads with socket writes) as
+  `error.ReadFailed`, i.e. as a file-system failure; the real error was parked on the
+  `File.Reader`. Both now return `error.Canceled` for it (`fileReadFailure`, shared by
+  the two). Found once the cancel tests stopped relying on a 300 ms sleep: with the cue
+  moved to "the peer holds a request byte", 5/25 runs under CPU load were red, every one
+  with `fr.err = Canceled` and `sw.err = null`. A new test puts the cancel inside the file
+  read deterministically through an `Io` double; RED when either copy's arm is reverted.
+  Test harness: when a cancel landed before the dial, the cancel tests' peer threads
+  stayed blocked in `accept` and `join` hung — the 3-minute gate timeout in
+  `request: a canceled request-head write …`. Peers are now released with a throwaway
+  connection, and the head-write tests cancel on a received byte instead of a sleep.
+
+- **2026-09-15** — A1 fix campaign, F14 (h2 per-request arena), internal change, no API
+  or wire change. `h2_server.serveJob` built a fresh `ArenaAllocator` on every request
+  and freed it at the end: 7 allocations per request against h1's zero. A finished
+  request now hands its arena back, reset, to its own connection
+  (`Session.spare_arenas`, at most 8, each trimmed to 32 KiB) and the next request takes
+  it. ⛔ Deliberately NOT one arena per connection: with `Options.dispatcher` up to eight
+  requests of one connection run on different threads, and a reset by the first to
+  finish frees the others' memory. An arena is owned by exactly one `serveJob` from
+  checkout to check-in (its last `defer`, where it used to be freed), so error, cancel
+  and detach paths return it the same way. Measured (ReleaseFast, 20 000 GETs, 9
+  interleaved A/B reps): 7.00 → 4.00 allocations per request; behind
+  `DebugAllocator(.{})` 56 101 → 3 401 ns/req median (16.5×, per-rep ratio ≥ 15.7);
+  behind `smp_allocator` within noise (median 1.01–1.08, per-rep minimum 0.87–1.01,
+  h1 control 0.65–1.32). Cost: an idle connection keeps ~22 KiB per spare (one arena
+  of a small request measured 22 860 B). New tests: allocation count (RED when spares
+  are never kept), retention bounds (RED on `.retain_capacity`), and a content-checked
+  4 connections × 240 streams × dispatcher run with error and RST paths, 25 rounds
+  green in Debug, ReleaseSafe and ReleaseFast; RED on "one shared arena, reset after
+  each request" (double free + SEGV), "arena returned before the response ends"
+  (SEGV in `Framer.push`) and "pool without the lock" (SEGV in `Session.deinit`).
+  Bench: `HTTP_BENCH_F14=1 scripts/modtest http -Doptimize=ReleaseFast -Dtest-filter=F14`.
+
+- **2026-09-12** — A1 fix campaign round 2, fixer slot `c`, `netaddr` F8 (Q2-B):
+  `netaddr.parseHostPort`'s port field now rejects a leading zero
+  (`host:0080` -> null, was port 80), closing an asymmetry with the octet and
+  bits fields the same audit found in `parseIp4`/`parsePrefix`. `Url.parse`'s
+  own duplicate `parsePort` (the bracketed `[v6]:port` authority form only —
+  the non-bracketed form already goes through `netaddr.parseHostPort`) is
+  tightened the same way in the same commit, so the two authority-parsing
+  paths agree again; without this, `http://[::1]:0080/` would have kept
+  parsing while `http://host:0080/` started rejecting. **BEHAVIOURAL, not
+  breaking:** no test in this module used a leading-zero port. RED (mutated
+  the new `if` back out): new test fails, 2/2 -> 0/2 on the bracketed form.
+  GREEN: full suite unaffected by the `parsePort` change (no existing
+  fixture used one).
+
+- **2026-09-11** — A1 fix campaign round 2, fixer slot `a`: six findings, all BEHAVIOURAL
+  (hardening applied directly, no opt-in switch — round-2 user decision Q2-B/Q7).
+  - **F16** — the h2 `.goaway` frame arm never called `noteUnproductive()`, unlike every
+    sibling frame type (`.ping` twelve lines above it): a peer could stream GOAWAY frames
+    past `max_unproductive_frames` for free on `h2.Connection` (the doc'd server itself
+    was unaffected — the first GOAWAY already starts graceful shutdown there). One call
+    added, same shape as `.ping`. RED (mutated back out): 523/527 (1 fail, new test) →
+    GREEN 524/527.
+  - **F4** — a bare LF (no preceding CR) was silently accepted as the head-terminating
+    blank line, the post-chunk-data CRLF, and the chunk-size line's terminator — despite
+    SPEC and doc comments claiming bare LF is rejected everywhere. `takeLineInto`'s
+    `.blank` now requires the terminator to be exactly `\r\n` (not just "all `\r`/`\n`
+    bytes"), and the chunk-size line is checked for a literal trailing `\r\n` instead of
+    `trimLineEnd`'s lenient strip. A request smuggled behind a bare-LF "terminator" is now
+    read on as more head and fails `parseHeaderLine` (400), rather than ending the head
+    early and serving the tail as a second request. RED: 524/529 (2 fail) → GREEN 526/529.
+  - **F5** — `max_body_bytes` bounded decoded body bytes but not the chunked trailer
+    section at all: neither one line's length nor the number of lines, whether trailers
+    were captured or discarded (they are consumed inside `ChunkedReader`'s own read loop,
+    never crossing the `Reader` interface `RequestBody.Capped` counts against). New
+    `ChunkedReader.max_trailer_bytes` (default 32 KiB), charged on every trailer line's
+    full wire cost (`Line.raw_len`, which — unlike `bytes.len` — counts bytes dropped for
+    overflowing an empty/small `dest` too) via new `FailReason.trailer_too_large`. RED:
+    526/530 (1 fail) → GREEN 527/530.
+  - **F7** — an `enable_h2c` connection had NO overall lifetime cap: `request_timeout_ms`
+    is deliberately h1-only (no single "request" to hang it on for a multiplexed
+    connection), so a peer that kept exactly one stream "productive" with occasional
+    single-byte DATA frames — which resets every per-stall and no-progress budget in its
+    path — could hold the connection (and its `max_body_bytes` of buffered memory) open
+    indefinitely. New `Server.Options.max_h2c_connection_ms` (default 4 h), armed ONCE at
+    connection start via `TimeoutReader.armConnection` (independent of, and checked
+    alongside, the existing per-request `deadline_ns`). RED: 527/531 (1 fail) → GREEN
+    528/531.
+  - **F2** — `max_body_bytes` on h2 was enforced PER STREAM, not per connection: with
+    `Limits.max_concurrent_streams` (100 default) buffered bodies live on one connection
+    at once, a per-stream-only cap let one h2c connection hold up to
+    `max_concurrent_streams × max_body_bytes` at once (150 MB at the shipped defaults),
+    against an h1 connection's single ~46 KiB slab for the identical configured number —
+    exactly what the doc claimed could not happen ("hardened identically on both
+    protocols"). `onData` now checks the connection-wide buffered total
+    (`Session.totalBufferedBodyBytes`, summed fresh from the jobs map rather than kept as
+    a counter that every job-removal path would need to remember to decrement) instead of
+    just the receiving job's own bytes; the now-subsumed per-job comparison is gone.
+    Two doc corrections that were themselves wrong before this fix: h1's `max_body_bytes`
+    doc claimed "bodies are never buffered either way" (h2's default surface DOES buffer
+    until END_STREAM), and h2_server's claimed a plain per-body cap achieved parity with
+    h1 (it didn't, until now). RED: 528/532 (1 fail, `expected 413, found 200`) → GREEN
+    529/532.
+  - **G5** — the redirect destination gate (`RequestOptions.redirect_filter`, added
+    2026-09-06) covered only hop-to-hop: its own doc said outright "the first hop is the
+    caller's own URL and is not gated here". A consumer that lets a user supply the
+    request URL directly had no gate on THAT, only on where a later 3xx might send it.
+    `requestInner`/`requestInnerPlain` now consult the filter once more, before the very
+    first dial, with `from == to` (the same `Url` value passed for both) as the signal a
+    filter uses to tell "this is the original destination" apart from "this is where a
+    redirect wants to send you". Changes the observable call count and refusal behavior of
+    an already-shipped opt-in (round-2 Q7: allowed when the change closes a real gate, no
+    consumer in this repo sets `redirect_filter` yet). RED: 528/533 (2 fail) → GREEN
+    530/533.
+  - Consumer sweep: representative sample of `http`'s 27 in-repo dependents —
+    `router`, `metrics`, `grpc`, `rdap`, `websocket`, `llmclient`, `ocspcache`, `jwt`,
+    `aaa-gate` — each `scripts/modtest <m>` green; none touch `redirect_filter`,
+    `ChunkedReader.FailReason`, or send malformed bare-LF/oversize-trailer traffic, so a
+    full 27-module sweep was not run (this batch is pure hardening + additive fields/enum
+    members, not a signature or default-value change any of them could observe).
+- **2026-09-10** — A1 fix campaign, fourth wave on `http`, five findings:
+  - **G7 remainder** — `negotiateLanguage`/`negotiateEncoding` had the identical
+    O(tags/codings × header length) shape `negotiate` was fixed for last wave, flagged
+    then as "not touched this session". Same fix, same shape:
+    `negotiateLanguageFast`/`negotiateEncodingFast` walk the header exactly once for up
+    to 32 tags/codings, scoring every one as they go; above that bound the original
+    per-tag/per-coding rescan (`*Slow`) still runs. Differential tests pin fast == slow
+    on every case, plus the >32 fallback. Opt-in bench (`HTTP_BENCH_G7=1`): language
+    ~95-100 µs/call fast vs. ~523 µs/call slow (~5.3×); encoding ~79-81 µs/call fast vs.
+    ~583 µs/call slow (~7.3×) — same order as `negotiate`'s own 6.5×. Verified with the
+    same mutant-on-the-tracker-condition technique as G7: RED (existing tests crash/fail)
+    → revert → GREEN.
+  - **G6** — `range.apply` bounded the NUMBER of ranges (`default_max_ranges`, 16) but
+    not the bytes they cover: a handful of overlapping/repeated ranges still multiplies
+    the served representation (audit measured 16× from 53 request bytes). New
+    `range.applyBounded(req, rw, total, out, max_bytes: ?u64)` adds an opt-in byte-sum
+    cap on top of `apply`'s existing behavior — `apply` itself is unchanged (calls
+    `applyBounded(..., null)` internally, reproducing its exact historical behavior). A
+    set whose summed byte length exceeds the cap falls back to `.no_range` (plain 200,
+    whole representation) rather than 416. RED (cap check forced to `false`): the new
+    "falls back" test fails; GREEN after revert.
+  - **F11** — a stream with HEADERS but no END_STREAM (no body, never dispatched to a
+    handler) occupied its `max_concurrent_streams` slot forever; 100 such streams on one
+    connection permanently refused every new request. New opt-in
+    `Limits.evict_idle_streams_on_capacity` (default `false` = today's exact behavior):
+    when the jobs map is full and a new stream arrives, evict the OLDEST job that has
+    made no progress at all (no body bytes, never dispatched, not complete) with
+    RST_STREAM(REFUSED_STREAM) — retryable per §8.7, since nothing was processed on it —
+    before refusing the new stream. A stream that received even one body byte, or is
+    already dispatched, is never a candidate. Three new tests: default-false is
+    unchanged, eviction picks the oldest idle stream (not just any), and a stream with
+    body progress is never evicted in favor of a genuinely idle one. Each RED (mutating
+    the opt-in gate, then the candidate filter) → GREEN on revert.
+  - **G10 — REFUTED, not a defect.** The prior pass worried (from memory; network was
+    unavailable then) that a conformant `EventSource` silently drops an event whose
+    `data` is empty. Verified against the live WHATWG HTML spec, "server-sent events"
+    §9.2.6 (fetched 2026-09-10, network available this session): the `data` field's
+    processing step unconditionally appends a LF to the client's data buffer, even for
+    an empty field value — so a lone `data:\n` line (what `writeDataLine` already emits
+    for `Event{ .data = "" }`) makes that buffer `"\n"`, not the empty string, so the
+    dispatch algorithm's actual empty-buffer early return never fires. Added two tests:
+    a small reference re-implementation of the client's dispatch bookkeeping shows an
+    empty-data event DOES dispatch (data == ""), and that the early return is for a
+    DIFFERENT shape this module cannot even produce (zero `data:` lines at all).
+    Demonstrated the tests are meaningful by mutating `writeDataLine` to skip the empty
+    line entirely (i.e. reproducing the shape the audit worried about) — RED, 2 failures
+    including a pre-existing golden test — then reverting to GREEN.
+
+  `scripts/modtest http`: 523/526 (3 skip = opt-in G7 benches), Debug;
+  `scripts/modtest http -Doptimize=ReleaseSafe`: 523/526;
+  `HTTP_BENCH_G7=1 scripts/modtest http -Doptimize=ReleaseFast`: 518/518 (benches unlocked).
+
+- **2026-09-10** — A1 fix campaign, third wave on `http`: `conneg.negotiate` (G7),
+  performance only, no observable change. It used to re-walk the WHOLE `Accept` header once
+  PER offer, so one call cost O(offers × header length) — measured by the audit at
+  ~550-598 µs/call for an 8-offer server against a 1000-range header (~550× a 1-range
+  header), scaling linearly in offer count (8.0-9.1× between 1 and 8 offers) at flat
+  per-(range × offer) cost. Since `offers` is the server's own short, code-defined list
+  (unlike the header, which is attacker-sized), the header is now walked EXACTLY ONCE for up
+  to 32 offers, scoring every offer per range as it goes (`negotiateOffersFast`); above that
+  bound, the original per-offer rescan (`negotiateOffersSlow`) still runs, so correctness
+  never depends on the bound holding — same winner, same weight, in every case, just fewer
+  header parses. Opt-in `HTTP_BENCH_G7=1 scripts/modtest http -Doptimize=ReleaseFast`
+  measured on this machine (1000 ranges, 8 offers, 22 779 B header): 136 µs/call fast path
+  vs. 884 µs/call slow path — 6.5×, same order as the audit's own ~8× on a shorter header.
+  Verified with a mutant (the fast path's tracker-update condition forced to `false`): 7
+  crashed + 1 failed of the existing `negotiate*` test suite, plus the new differential test
+  added alongside this fix; reverted, 511/512 (1 skip = the opt-in bench). `negotiateLanguage`
+  and `negotiateEncoding` have the identical shape (flagged by the audit as such) and were
+  NOT touched this session — same fix applies, left for a future pass.
+
+- **2026-09-10** — A1 fix campaign, second wave on `http`: three shipped resource-limit
+  defaults had their VALUE pinned by a test for the first time (G8) — `range.default_max_ranges`
+  (16), `multipart.Limits.max_parts` (1000) and `.max_header_bytes` (16 KiB), and
+  `Client.Options.max_redirects` (10). Each had its enforcement MECHANISM already tested with an
+  explicit override, but no test exercised the actual shipped default, so mutating the literal by
+  4-8 orders of magnitude (verified against each: `default_max_ranges` -> 32, `max_parts` ->
+  100_000_000, `max_header_bytes` -> 1 TiB, `max_redirects` -> 255) left the whole suite green.
+  No behavior changed — this only adds coverage.
+- **2026-09-10** — A1 fix campaign, first wave on `http`: four previously-unguarded
+  guards now have regression tests (request_timeout_ms's whole-request deadline, F6;
+  chunk-size overflow guard, F9; h2's strict content-length parse, F10; per-stream
+  flow-control window ceiling, F12 — each pinned RED→GREEN against the exact mutation
+  the audit described), `gzip` is reexported from the module root alongside every
+  other codec (G9), and two doc comments that overclaimed what a guard covers are
+  corrected: `Client.Options.buffer_pool` bounds the *idle* reserve, not checked-out
+  slabs (G11), and SPEC.md's "write timeout" line now says what `TimeoutWriter`
+  already documented — it resets per write, so it does not cover a RUDY-style trickle
+  reader (F15). No observable behavior changed. Two findings from the audit turned out
+  to already be fixed in-tree and are closed as refuted, not as new work: F3 (h2
+  `:authority`/`Host` mismatch) by `a4c1ab95`, and F8 (all twelve fuzz harnesses replaying
+  one empty input) by `5929cc81`.
+- **2026-09-09** — Docs: `sizeprobe/build.zig` had no `SPDX-License-Identifier`; added.
+  `zig build check-catalog` now enforces the header on every shipped `.zig`/`.c`/`.h` under
+  `modules/**`.
+- **2026-09-07** — **All twelve fuzz harnesses were replaying an EMPTY input, and now
+  each has a corpus with a measured reach guard.** Every one of them opened with
+  `smith.bytes(&buf)` followed by `smith.valueRangeAtMost(u16, 0, buf.len)`. `bytes`
+  consumes `min(buf.len, in.len)` octets and a ranged draw then reads eight *more* as a
+  little-endian u64, returning the range minimum when fewer remain — so the drawn length
+  was 0 for every input a seed can carry, and the parser under test was handed a
+  zero-length slice while the frame sat unread in `buf` (measured with the seed
+  `"GET / HTTP/1.1\r\n\r\n"`: `buf[0] == 'G'`, `len == 0`). Outside `--fuzz` the lane
+  replays a target's corpus and then one round of `in = ""`, and none of these had a
+  corpus, so each of the twelve had executed exactly one input for its whole life.
+  Each now draws with a single `smith.slice(&buf)` and carries a corpus quoted from the
+  module's own value tests — h1 request/response heads and chunked streams, HPACK blocks
+  and Huffman strings from RFC 7541 Appendix C, whole §6 HTTP/2 frames and both sides of
+  the §3.4 handshake, media types, urlencoded bodies, multipart bodies and `Range` sets —
+  plus one `corpus:` test per harness pinning what was reached. Measured before → after,
+  non-empty seeds and the second number each guard pins: `ContentType` 0→12 seeds,
+  0→11 parameters walked; `urlencoded` 0→12, 0→18 pairs; `RequestHead.parse` 0→27,
+  0→24 headers walked; `ResponseHead.parse` 0→24, 0→13; `ChunkedReader` 0→16, 0→67
+  octets decoded; `parseFrame` 0→28, 0→197 payload octets (its header WAS drawn, but
+  `h.length` was forced to 0, so every §6 payload branch was unreachable);
+  `Connection.recv` cold 0→9 seeds / 0→4 events, warm 0→15 / 0→10; `decodeBlock` 0→27,
+  0→22 fields; the Huffman differential 0→15, 0→171 octets (it had been asserting that
+  two decoders agree on the empty string); `multipart` 0→15, 0→10 parts; `Range` 0→26,
+  0→28 specs. ⚠ Each guard pins a number an *empty* input cannot produce, not
+  "something was accepted": an empty HPACK block, an empty urlencoded body and an empty
+  multipart part list are all legal or silent here, so an acceptance count would have
+  stayed green through the whole collapse.
+
+- **2026-09-06** — **A cross-origin redirect hop no longer carries the caller's `Host` or
+  `Proxy-Authorization`, and `RequestOptions.redirect_filter` is the destination gate** (A1
+  G3, G4, G5). Measured over two loopback hops: `Host: vhost.internal` and
+  `Proxy-Authorization: Basic SECRET` both arrived at the second origin while
+  `Authorization`/`Cookie` were correctly gone — the strip list had two names and the
+  caller's `Host` was computed once for every hop. Now the hop's own authority is the
+  `Host`, and the strip list is three names; same-origin hops keep all four.
+  `redirect_filter` (`ctx` + `allow(ctx, from, to) bool`) is consulted with the URL being
+  left and the resolved target before any dial; refusing is the new
+  **`Client.Error.RedirectRefused`** and sends nothing. **Unset, every redirect within
+  `max_redirects` is still followed** — a recorded default (SPEC "Redirect hops"), so a
+  consumer that accepts user-supplied URLs owes its own gate. `Error` gained one member;
+  every in-tree consumer switches with `else`.
+
+- **2026-09-06** — **An h2 request is held to RFC 9113 §8.2.1/§8.3.1 before
+  it is turned into the handler's h1-shaped head, and `:path` gets the h1
+  path guard.** The h2 serving loop rebuilds the decoded fields into a CRLF
+  header block for `Request.header`/`iterateHeaders` and hands `:path` to the
+  handler as `req.path`; the only field check on that path was "no uppercase
+  in a name", and `:path` was checked for a leading `/` and nothing else. So a
+  value of `"v\r\nx-injected: PWNED"` came out of the block as a real
+  `x-injected` header, and a `:path` of
+  `"/a\r\n…\r\n\r\nGET /admin HTTP/1.1\r\nHost: internal\r\n\r\n"` reached a
+  `proxy.ProxyHandler` and — the request line being built from `req.path` —
+  the backend's wire as a complete second request, answered 200 to an
+  unauthenticated h2c client (measured end to end, 2026-09-04). HPACK frames
+  every field by length, so nothing on the h2 wire stops those bytes.
+
+  Now, before anything is rebuilt: a regular field name must be a lowercase
+  token and its value free of CR/LF/NUL and every other control byte, with no
+  leading/trailing SP/HTAB; `:method`/`:scheme` are tokens, `:path` a
+  request-target (ASCII, no whitespace or control byte), `:authority` a
+  host — the SAME predicates the h1 parser applies to its own request line
+  (`h1.isToken`, `h1.isValidRequestTarget`, `h1.isValidHost`,
+  `h1.isValidFieldValue`, all newly `pub`); a `host` field must agree with
+  `:authority` (§8.3.1) and is written into the block once. A violation is a
+  malformed request: RST_STREAM(PROTOCOL_ERROR), as for the §8.3 violations
+  already handled. Then `:path` passes exactly the guard the h1 request line
+  has always passed — over `max_normalized_path` → 414, NUL/`%00` → 400,
+  `.`/`..` segments collapsed, `*` outside OPTIONS → 400 — through
+  `Server.checkOriginPath` / `pathHasDotSegments` / `normalizePathInto`,
+  which the h1 loop now calls too, so the two cannot drift. A request
+  trailer block with a §8.2.1-invalid field is dropped whole, as one with a
+  pseudo-header already was.
+
+  **The outbound side got the matching rule.** `Client.request` /
+  `requestPlain` / `requestStreaming` / `requestStreamingPlain` refuse a
+  header whose name is not a token or whose value carries a CR/LF/NUL/control
+  byte with the new **`Client.Error.InvalidHeader`**, before any dial;
+  `Url.parse` refuses a URL containing whitespace, a control byte or a byte
+  ≥ 0x80 (**`BadUrl`** — a redirect `Location` with one is now
+  `BadRedirect`); `h2_client.Session.request`/`openStream` refuse the same
+  shapes, plus a non-target `:path` and a non-host `:authority`, with the new
+  **`h2_client.Error.InvalidHeader`**, framing nothing. Both error sets
+  gained one member; every in-tree consumer switches with `else`.
+
+  Regression: `h2_server.zig` (§8.2.1 fields, pseudo-header values, the
+  path guard, `host` vs `:authority`, trailers), `Client.zig`, `h2_client.zig`,
+  `root.zig` (`Url.parse`), and `proxy.zig`'s "A1 G1" test, which drives a raw
+  `h2.Connection` through an `enable_h2c` proxy and reads the backend's wire.
+
+- **2026-08-28** — **An h2 connection no longer grows by a stream table entry
+  per request served.** `Connection.streams` kept every stream ever created,
+  because presence in the table was how a *closed* stream was told apart from
+  an *idle* one (§5.1). On a long-lived connection that is an entry per
+  request, held until the peer hangs up: measured at ~48 B of requested memory
+  per request and, with the map's doubling and the pages behind it, **106 KiB
+  of resident memory per connection at a thousand connections serving ~600
+  requests each**.
+
+  Closed streams are now retired from the table, and closed-vs-idle is derived
+  from `next_local_stream_id` and `highest_remote_stream_id` — both already
+  maintained for §5.1.1, so nothing new is tracked. `stream()` answers for a
+  retired id from the same arithmetic, reporting `.closed` with zero windows
+  because nothing can be spent on a closed stream.
+
+  End to end, on a server holding 1000 saturated TLS h2 connections: **176.8 →
+  70.8 KiB per connection**, and per-connection memory is now **flat in the
+  number of requests** (208 requests per connection: 69.8 KiB; 825: 69.7 —
+  it was 150.3 and 180.6 before).
+
+  **One wire-visible change:** HEADERS on a stream closed by END_STREAM is now
+  a connection `PROTOCOL_ERROR` rather than a stream `STREAM_CLOSED`. Without
+  the table entry, a stream closed by END_STREAM cannot be told from one
+  implicitly closed by §5.1.1, and §5.1.1 answers the latter with exactly that
+  error. It is the stricter of the two, §5.1 asks for a connection error in
+  both cases, and no legal flow reaches it — trailers arrive *before*
+  END_STREAM, not after. RST_STREAM on a retired stream stays legal and
+  ignored (§5.1 grace) but now burns the unproductive-frame budget, so a flood
+  of them still meets a ceiling.
+
+- **2026-08-25** — **h2 responses no longer take a socket write each.** A
+  multiplexed protocol whose every response pays its own kernel transition
+  throws away most of what multiplexing is for, and this server was paying two:
+  `sendHead` flushed the HEADERS frame and `emit` flushed the DATA frame, so a
+  112-byte answer left as a 13-byte `sendmsg` followed by a 26-byte one.
+  Measured against `hyper` on the same machine and the same load, it wrote 0.16
+  times per request where this wrote **2.04**.
+
+  Frames now stage in `wire` and `stageWire` writes only past
+  `wire_flush_threshold` (8 KiB), with `pump` flushing everything staged
+  **before** its blocking read — which is the half that makes staging safe: the
+  peer never waits on bytes sitting in `wire` while we wait on the peer. `run`
+  flushes once more on the way out, after the worker drain, so a response
+  staged in the last round cannot die with the session.
+
+  **Who flushes differs by mode, deliberately.** Without a dispatcher the task
+  that stages is the task that next reaches `pump`, so staging is safe. With
+  one, a worker can finish a response while the connection task is already
+  blocked in that read, and nothing would push the bytes out until the peer
+  spoke unprompted — which, for a peer waiting on this very response, is never.
+  So `stageWire` flushes immediately when threaded and only accumulates on the
+  single-task path.
+
+  Measured after: **1.02 writes per request** (from 2.04, reads unchanged at
+  0.16), h2c throughput **+66%** at one stream per connection and **+87%** at
+  eight, and p99 at eight streams from **25.1 ms to 2.3 ms**. Against `hyper`
+  in the same run the gap narrowed from 3.9x to 2.26x.
+
+  **Then the rest of it, found by counting rather than reading.** Responses
+  still refused to coalesce with each other, and the ready loop was not to
+  blame — instrumented, it drained 4.9 streams per pump round exactly as
+  intended, and `serveJob` flushed zero times. The socket writes were all
+  coming from `removeJob`, which flushed **unconditionally** after handing
+  back a retired stream's uncredited window octets. Retiring a job is the last
+  thing that happens to every response, and a GET owes nothing and stages
+  nothing there — so the flush had no WINDOW_UPDATE to deliver and simply
+  pushed out whatever response was staged, one per stream. It was 400 of 416
+  socket writes on a 400-request run. Now the credit return is guarded on
+  there being credit, and uses `stageWire` when there is; `grantJob` likewise.
+
+  End to end on one core, h2c, eight streams per connection: writes per request
+  **2.04 → 0.30** (a single 312-byte `sendmsg` carrying eight responses where
+  there were sixteen), throughput **47,899 → 197,301 req/s**, p99 **25.1 ms →
+  1.0 ms**. Against `hyper` measured in the same run it went from **3.9x
+  behind to 6% ahead** (185,370). One stream per connection is unchanged at
+  about 17% behind, which is the per-request cost rather than batching: with
+  one response per round there is nothing to coalesce.
+
+- **2026-08-25** — `h2.Connection.sendHeaders` no longer allocates the HPACK
+  block for every response. It built the block in a fresh `ArrayList` and freed
+  it again on each call; the buffer now lives on the `Connection` beside
+  `recv_buf` and is cleared rather than freed. Capacity settles at the largest
+  header block the connection has sent, which `max_header_block` already
+  bounds, so nothing new is unbounded, and it is safe for the same reason the
+  encoder's dynamic table is: `sendHeaders` already mutates `hpack_enc` on
+  every call, so it has always required exclusive access to the connection.
+
+  **Measured, and smaller than it looks:** on a server answering a fixed
+  112-byte body, allocator work fell by 239 instructions per request but the
+  total fell by only 66 — about **0.26%** — because most of what the h2 path
+  allocates is not this list. Throughput moved +2.1% against a run-to-run
+  spread of ±12%, i.e. not measurably at all. Kept because removing a
+  per-response allocation from a hot path is right on its own terms, not
+  because it bought speed.
+
+  For anyone tempted to chase the rest: with 400 requests profiled under
+  callgrind, allocation is about 12% of the h2 path's instructions and the
+  serialise-and-reparse round trip (the handler writes an HTTP/1.1 response
+  and `Framer.feed` parses it back with `h1.HeaderIterator` to re-emit it as
+  HPACK) is about another 12%. HPACK encoding of the response is ~12% more.
+  h2 costing roughly 2.3x h1 in this server is spread across framing, HPACK in
+  both directions, per-stream state and flow control — it is not one hotspot,
+  and no contained change will close it.
+
+- **2026-08-23** — **`Client.Options.user_agent` now reaches HTTP/2 too; it was
+  silently dropped there.** Every one of the option's call sites flowed into the
+  HTTP/1 head writer and nowhere else, so the same `Client` with the same
+  options sent `User-Agent` over h1 and nothing at all over h2c — on one route,
+  ours reported `user-agent: null` while curl reported `curl/8.x`. A caller
+  could not tell: nothing errored, and only the peer could see it. `connectH2c`
+  now passes it down as the h2 session's connection-wide default (new
+  `h2_client.Options.user_agent`, `null` by default, so the engine used
+  directly behaves exactly as before). Precedence is h1's: a `user-agent` in the
+  request's own `headers` wins, matched case-insensitively even though the name
+  goes on the h2 wire lowercased (RFC 9113 §8.2.1). Set
+  `h2_client.Options.user_agent` yourself on the BYO-TLS `connectH2Over` path,
+  which has no `Client` to read it from. `Options.user_agent` also gained the
+  doc comment it never had. New loopback test *"h2c dogfood: a client-wide
+  `user_agent` reaches HTTP/2, and a per-request one still wins"* asserts what
+  the SERVER received on both protocols in one test, so the two cannot drift
+  apart again; the example's self-demo asserts the same thing from outside the
+  module. `zig build test-http` — 454/454 (was 453). Mutation-checked twice:
+  renaming the `ua_header` constant and reverting `connectH2c` to pass the
+  caller's options through unchanged each turn the new test red and nothing
+  else.
+- **2026-08-23** — `example/main.zig`: the no-argument self-demo — the run
+  automation performs — now covers h2c and the cancelation seam, and asserts
+  their outcomes. It hard-coded `.h2c = false` and only ever drove HTTP/1.1;
+  the h2c half needed `server --h2c` + `client --h2c` and the cancelation half
+  needed `client --cancel-after`, so the file's own two most valuable pieces
+  ran only when a human typed them. Four legs now: h1 `/hello`, `/truncate`
+  (whose `readFailure()` must NOT say `Canceled` — the control), h2c with two
+  streams opened before either is collected, and `/slow` with the body read
+  canceled mid-flight (`reader()` says `ReadFailed`, `readFailure()` recovers
+  `Canceled`, both asserted). Module code untouched; runs in ~0.3 s on
+  loopback with no network. The `⚠ MODULE GAP` note about `user_agent` on h2
+  is rewritten as the closed finding it now is.
+- **2026-08-22** — **Public API addition.** New `Response.readFailure() Error`:
+  recovers the same `error.Canceled`-vs-`error.ReadFailed` distinction
+  `Conn.readFailure` already gives `readAllAlloc` internally, but for a caller
+  driving `reader()` directly. Before this, `Response.conn`'s field was public
+  but its type (`Conn`) is private to `Client.zig`, so nothing outside this
+  file could ask the question at all — closing that gap needed a new seam, not
+  a fix, which is why it waited for explicit approval rather than shipping with
+  the rest of this campaign. `Conn` itself stays private; only the one
+  accessor is exposed. Consumed immediately by `llmclient`'s
+  `EventIterator.next` (see that module's changelog).
+  No new test in this module — the mutation proof lives in `llmclient`, the
+  first real consumer of the new accessor (reverting it there turns
+  `llmclient`'s `EventIterator.next` cancelation test red).
+  `zig build test-http` — 453/453 (unaffected; existing internal call sites
+  are unchanged).
+- **2026-08-22** — Closed the remaining cancelation collapses in `Client`: three
+  more `else`-shaped body-transfer catches, and a distinct, sharper bug in the
+  request-head write that `readAllAlloc`'s fix (entry below) did not touch.
+  **Body transfer.** `getToFile`, `putFile` and `putFilePlain` had the identical
+  shape `readAllAlloc` did — `res.reader().streamRemaining(...)` /
+  `fr.interface.streamExact64(...)` caught with `error.WriteFailed => ...,
+  else => error.ReadFailed`. Each stream pairs a network endpoint with a local
+  file endpoint, so only one arm of each was actually the network side: the
+  `else` in `getToFile` (reading the response body) and the named
+  `error.WriteFailed` in `putFile`/`putFilePlain` (writing the request body).
+  Those now route through `Conn.readFailure`/`writeFailure`; the local-file arms
+  (`getToFile`'s file write, `putFile`'s file read) are unchanged; local I/O
+  errors were already documented to collapse and ordinary files do not block
+  indefinitely the way a silent network peer legitimately can, so there was no
+  cancelation there to recover. In `putFile`/`putFilePlain`, recovering the
+  cause has to happen **before** `Upload.abort()`, which destroys the
+  connection `writeFailure` needs to read — reordered accordingly.
+  **Request-head write.** A layer under all of the above: `writeRequestHead`'s
+  own `w: *std.Io.Writer` parameter has nowhere to carry `Canceled` (like every
+  `std.Io.Writer` call, a cancelation reaches it as bare `error.WriteFailed`),
+  and every call site — `sendAndReadHead` (used by `request`/`requestPlain`) and
+  both attempts in `requestStreaming`/`requestStreamingPlain` — used a bare
+  `try`/`catch return error.WriteFailed` instead of asking `conn.writeFailure()`
+  first. This one is worse than the body-side collapses: `error.WriteFailed` is
+  exactly what `isStaleConnError` treats as a dead pooled connection worth a
+  transparent retry, so a task-level cancelation landing during the head write
+  of a *reused* connection used to be silently retried with the cancelation
+  already spent, per the exact failure mode `Conn.readFailure`'s doc comment
+  warns about — just reached from an angle that fix did not cover. All four
+  call sites now consult `conn.writeFailure()` before `isStaleConnError` looks
+  at the result.
+  Four new tests, each confirmed to fail with its own fix reverted and to pass
+  restored: `getToFile`/`putFile` reuse the same silent-peer shapes `readAllAlloc`
+  and the two `Server` cancelation tests established; the two head-write tests
+  pad a header past the kernel's `tcp_wmem` autotuning ceiling (this client has
+  no seam to shrink its own `SO_SNDBUF`, unlike `Server`'s tests, which own both
+  ends of the loopback pair) against a peer that never reads a byte.
+  `putFilePlain`'s and `requestStreamingPlain`'s fixes are structurally identical
+  to `putFile`'s/`requestStreaming`'s and share `Conn.writeFailure`; not
+  separately mutation-tested.
+  Examined and left alone: `h2_client.Session.init`'s own `flushWire` (called
+  from `Client.zig`'s h2 dial paths) already collapses any writer failure,
+  `Canceled` included, one layer below where `Client.zig` could recover it —
+  naming the variant at the call site here would be cosmetic; the actual fix
+  belongs in `h2_client.zig`, out of this sweep. `dir.createFile`/`openFile`/
+  `file.stat` fold `File.OpenError`/`StatError` (which carry `Io.Cancelable`
+  directly, no `err`-field recovery needed) into one arm too, but that is a
+  documented, deliberate mapping ("File-system failures map to
+  `error.WriteFailed`/`error.ReadFailed`") predating this sweep, not an
+  oversight — left as documented.
+  `zig build test-http` — 453/453.
+- **2026-08-22** — `Response.readAllAlloc` stops laundering a canceled body read
+  into `error.ReadFailed`. `std.Io.Reader.LimitedAllocError` (`allocRemaining`'s
+  error set) is exactly `{OutOfMemory, ReadFailed, StreamTooLong}` — no
+  `Canceled` variant to switch on — but the `else` arm that used to catch
+  `ReadFailed` threw away the real cause a call after `Conn.readFailure` had
+  already recovered it from `conn.sr.err`/`.sw.err` (the same recovery every
+  other read/write site in this file already uses, see its doc comment at
+  `Client.zig:1039`). The switch is now exhaustive over the three actual
+  variants (`error.ReadFailed => res.conn.readFailure()`), so the next variant
+  `LimitedAllocError` grows is a compile error here too, not a silent
+  mis-map. Pinned by a new loopback test whose peer sends a `Content-Length: 5`
+  head and then no body at all, so the read is genuinely parked when a
+  concurrent task cancels it; confirmed to fail (`expected error.Canceled,
+  found error.ReadFailed`) with the fix reverted to the old `else` arm, and to
+  pass restored. `zig build test-http` — 449/449.
+- **2026-08-22** — `Server`'s per-connection reader and writer stop reporting a
+  canceled connection as a stalled peer. Internal change, no API surface moved:
+  `Client` already carried `Canceled` in its `Error` set and already recovered it
+  from `Conn.sr.err`/`Conn.sw.err`, and `BindError`/`ServeError` already carried it
+  for the listener — the connection path was the half that did not. Two distinct
+  blind spots.
+  **(1) The stall timeouts are raw `poll(2)`, which is not a `std.Io` cancelation
+  point at all.** `std.posix.poll` restarts itself on `EINTR`, and a thread parked
+  in a syscall `std.Io` never registered is not signalled in the first place — so a
+  `Group.cancel` over the connection tasks (the shutdown a consumer running `serve`
+  on its own task performs) left every idle keep-alive connection sitting out its
+  full `read_timeout_ms`, and then filing itself as `timed_out`: a slowloris, by the
+  server's own account. `TimeoutReader.streamFn` and `TimeoutWriter.pollOut` now ask
+  `Io.checkCancel` once the wait ends, on the timed-out **and** the poll-failed path.
+  **(2) Past the poll, the reason was flattened.** `Reader.StreamError` /
+  `Writer.Error` cannot carry `error.Canceled`, so std parks the real cause on the
+  concrete `net.Stream.Reader.err` / `.Writer.err`; both wrappers now take the
+  concrete socket reader/writer instead of a bare interface and consult that field
+  in `readFailure`/`writeFailure` before mapping.
+  Because neither vtable's error set can be widened, the recovered verdict is
+  recorded out of band in `canceled`, beside the existing `timed_out` and for the
+  same reason std does it — and deliberately *beside* it, not folded into it: a peer
+  that stopped talking and a connection its own server abandoned are different
+  events. Four tests, one per fixed path (read/write × poll/socket), each confirmed
+  to fail with its own fix reverted and to pass with it restored.
+  `h2_server.serve`/`serveStream` are untouched: they take a caller-supplied
+  `*Reader`/`*Writer` and own no fd, so they have no concrete reader to ask. Served
+  over `Server`'s own socket (`enable_h2c`) they get the fixed wrappers for free;
+  used as the BYO-TLS entry point, recovery belongs to whoever owns the transport.
+- **2026-08-22** — `proxy` sizes its address-formatting buffer as
+  `netaddr.max_ip_text_len` rather than a hand-picked 64, following `netaddr.formatIp`'s
+  new fixed-size parameter.
+- **2026-08-18** — test/tooling only, no API change. Closed two gaps an audit of the
+  two entries below found.
+  **(1) Regression tests for the Plain-side `owned` double-free fix.** The entry below
+  added dedicated crash-reproducing tests for `requestInner`/`requestStreaming`
+  (`"pool: stale-conn retry whose redial ALSO fails does not double-free conn"` and the
+  `requestStreaming` counterpart); `requestInnerPlain`/`requestStreamingPlain` got the
+  identical `owned`-boolean fix one commit earlier (caught pre-commit when it segfaulted
+  a test during development) but shipped with no test of their own that would catch a
+  regression. New tests `"requestPlain: pool: stale-conn retry whose redial ALSO fails
+  does not double-free conn"` and `"requestStreamingPlain: pool: stale-conn retry whose
+  redial ALSO fails does not double-free conn"` mirror the existing pair exactly, reusing
+  the same raw-socket origins (`staleConnNoRedialOrigin`/`staleConnRstNoRedialOrigin` —
+  already TLS-free, so nothing about the origin changes) — the streaming one needs the
+  same treatment its TLS-side counterpart did: `staleConnRstNoRedialOrigin`'s hard
+  `SO_LINGER{onoff=1,linger=0}` RST plus `write_buffer_size = 8`, because
+  `requestStreamingPlain`'s retry fires only off a **write** failure and a plain FIN
+  close does not fail a small buffered write. Verified in both directions, the way the
+  entry below did: reverting each `owned = false;` alone reproduces the exact
+  double-free — a segfault inside `Conn.destroy`, called a second time from
+  `errdefer if (owned) conn.destroy();` — and restoring both is green.
+  `zig build test-http` — 444/444 pass, native, `-Doptimize=ReleaseFast` and
+  `-Doptimize=ReleaseSafe` both included.
+  **(2) `modules/http/sizeprobe/` is now gated.** It is the only proof of the plaintext
+  split's central claim (zero TLS symbols, ~325 KB saved — see the split's own entry
+  below) and had its own standalone `build.zig` that nothing in the repo referenced: not
+  the root `build.zig`, not `scripts/test.sh`, not CI — an artefact whose check never
+  runs is worse than none, because it still looks authoritative. `scripts/
+  check-http-sizeprobe.sh` wires it into `scripts/test.sh` beside the other `check-*`
+  steps (all three call sites: `harness_smoke`, `cmd_changed`, `cmd_all`/`cmd_build`).
+  Chosen level: build BOTH probes (catches rot in either) for `x86_64-linux-musl` only,
+  and assert `probe_after_syms` links **zero** TLS/certificate/curve/hash symbols — the
+  property that actually matters and is stable under unrelated code churn, not an exact
+  byte count that drifts for reasons unrelated to this property and gets disabled once it
+  starts failing. One target, not the two `sizeprobe/run.sh` cross-builds for the
+  measured size delta: the property under gate is a Sema *reachability* fact (does the
+  plaintext call graph name a TLS/crypto decl at all), which does not vary by
+  architecture the way the 32-bit/big-endian bugs `check-portable` hunts for do, so a
+  second cross-compile would double this gate's wall time for zero additional coverage
+  of what it asserts; the mips-linux-musleabi leg and the byte-count table stay in
+  `run.sh`, run by hand before a tag. ~30s when `Client.zig` (or anything it pulls in)
+  actually changed content, near-instant otherwise (Zig's own build cache); silent on
+  success, since `scripts/test.sh`'s `step` treats any stderr as a FAIL even at exit 0.
+  Verified it fires: temporarily made `dialPlain` reach `ensureCaBundle()` behind a
+  runtime `url.scheme == .https` check (mirroring the original bug's shape — a *runtime*
+  branch Sema cannot prove dead) — the gate failed, listing the linked `Certificate`/hash
+  symbols by name; reverted, gate green and silent again.
+- **2026-08-18** — **BEHAVIOURAL, not breaking** — fixed the double-free the entry
+  below left in place in the shipped `requestInner`/`requestStreaming`: a dial
+  failure immediately after the stale-connection retry's `conn.destroy()` left
+  `errdefer conn.destroy()` armed over an already-freed `conn`, so the errdefer
+  fired again on the same pointer. Reproduced directly for both functions
+  (not just reasoned from the shape): a raw-socket test origin serves one
+  request then hangs up, so the pool hands the next call a stale connection;
+  the listener is then closed before the retry's redial, forcing that redial
+  to fail too. Against the pre-fix code this segfaulted inside `Conn.destroy`
+  — called a second time from the `errdefer` — in both `requestInner` (via
+  `client.request`) and `requestStreaming` (which needed a tiny
+  `write_buffer_size` to force the request head's buffered write to actually
+  hit the socket, since the ordinary 4 KiB buffer never drains for a head
+  that small). Fixed with the same `owned`-boolean idiom the plaintext path
+  already used (`errdefer if (owned) conn.destroy()`, `owned` toggled around
+  each explicit `conn.destroy()`), so the module now has one double-free-safe
+  idiom instead of two. While re-reading `requestInner`'s redirect branch for
+  the same shape, found a second, independent instance: `conn.destroy()` ran
+  *before* `url = http.Url.parse(resolved) catch return error.BadRedirect;`,
+  so a redirect `Location` header that resolves to text `Url.parse` rejects
+  (a live, peer-controlled input — `resolveLocation` copies an absolute
+  `http(s)://` Location through verbatim, only length-checked) hit the same
+  bare-errdefer-over-a-freed-`conn` bug. Reordered to parse before
+  destroying, matching the ordering `requestInnerPlain`'s redirect branch
+  already used. Swept the rest of the module for the same
+  `conn.destroy(); … try …` shape (`connectH2c` and everywhere else that
+  dials): no other instance found — every other fallible dial in the module
+  is a first-ever dial with nothing already destroyed to double-free.
+  **What changes for a caller of `Client.request`/`requestStreaming`:** in
+  the narrow case of a redial-after-stale-detect failing, or a malformed
+  absolute-URL redirect target, the call now returns the ordinary typed error
+  (e.g. `error.ConnectFailed`, `error.BadRedirect`) instead of the process
+  crashing or corrupting the allocator via a double-free — no API/signature
+  change, and every other path is untouched. Pinned by two new regression
+  tests (`"pool: stale-conn retry whose redial ALSO fails does not
+  double-free conn"` and the `requestStreaming` counterpart); `zig build
+  test-http` — 442/442 pass, `-Doptimize=ReleaseFast` included.
+- **2026-08-18** — **ADDITIVE** — `Client` gains a plaintext-only call graph:
+  `requestPlain`/`requestStreamingPlain`/`putFilePlain` mirror
+  `request`/`requestStreaming`/`putFile` exactly (redirect/retry/pooling
+  behavior unchanged) but return `error.UnsupportedScheme` for any
+  `https://` URL — direct or via a redirect hop — instead of dialing TLS.
+  `request`/`requestStreaming`/`putFile` themselves are **source- and
+  behavior-unchanged**; `dialConn` is now a two-line dispatcher onto two new
+  private decls, `dialPlain` and `dialTls` (split out of its former single
+  body), and those two existing entry points still go through `dialConn`
+  exactly as before.
+  - **Why:** a consumer (a device agent on an 8 MB router overlay)
+    measured `http.Client` at **+351 000 B (+49%) on x86-64
+    musl/ReleaseSmall and +607 200 B on big-endian MIPS32** for two
+    plaintext one-shot operations (a `putFile` upload, a `request` +
+    `streamRemaining` fetch, both to an IP literal, no TLS/redirects/reuse).
+    A follow-up measurement attributed 89.8% of that (325 760 B) to one
+    cause: `dialConn` computed `tls_needed` from a *runtime* URL value, so
+    its `if (tls_needed)` branch forced Sema to analyse the whole TLS client
+    (handshake state machine, X.509 parse/verify, every hash/curve/AEAD it
+    pulls in) for every caller regardless of which branch ever actually ran.
+    Refactoring the branches *inside* `dialConn` was tried first and does
+    not help — a dispatcher that still names both `dialPlain` and `dialTls`
+    keeps both reachable from anything that calls it. Only a caller that
+    never mentions the TLS-side decl at all — the new entry points — drops
+    the reference; this is the same mechanism that already gives HTTP/2
+    (`connectH2c`, its own entry point `dialConn` never calls) zero cost
+    when unused.
+  - **Measured:** `modules/http/sizeprobe/` (a standalone probe, not wired
+    into `zig build` — see its README) builds static `ReleaseSmall`
+    executables performing the same two call sites that consumer measured, once
+    through the TLS-capable entry points and once through the new
+    plaintext-only ones: **324 888 B saved on x86-64-linux-musl** (within
+    1 KB of the 325 760 B predicted for "the TLS reference" alone) and
+    **685 328 B saved on mips-linux-musleabi** (big-endian MIPS32). `nm` on
+    an unstripped build of the plaintext-only probe shows **zero**
+    `tls.Client`/`Certificate`/curve/hash symbols on either target (the same
+    grep matches 196 symbols on the TLS-capable probe, proving the grep
+    itself is not vacuous).
+  - **A real bug found and fixed along the way, scoped to the new code
+    only:** the naive port of `requestInner`/`requestStreaming`'s
+    stale-connection-retry shape (`conn.destroy(); conn = try
+    c.dialPlain(url);` inside a scope still covered by `errdefer
+    conn.destroy()`) double-frees `conn` if the redial fails, or — new to
+    the plaintext path — if a same-scope scheme check on a redirect target
+    returns an error after the old connection was already destroyed. Fixed
+    in `requestInnerPlain`/`requestStreamingPlain` with an explicit `owned`
+    boolean guarding the `errdefer`, and the redirect-scheme check was
+    reordered to run *before* `conn.destroy()` rather than after. **The
+    same latent shape exists in the shipped `requestInner`/
+    `requestStreaming`** (a dial failure immediately after the
+    stale-connection retry's `conn.destroy()`) — left untouched per this
+    change's no-behavior-change constraint on existing callers; narrow and
+    only reachable when a redial right after a stale-pooled-connection
+    failure itself fails.
+  - **Regression guard, honestly scoped:** a Zig test
+    (`"requestPlain/requestStreamingPlain/putFilePlain: https:// is
+    rejected before any dial"`) proves the *behavioral* half —
+    `error.UnsupportedScheme` and `dialCount() == 0`, i.e. no socket ever
+    opens — plus loopback functional tests prove the plaintext path
+    actually works (GET/POST/PUT-a-real-file, pooling). No Zig test can
+    prove a symbol's *absence* from a differently-scoped binary — that is
+    what `sizeprobe/` is for, and it is not part of `zig build test-http`.
+  - Docs: README.md gains a "Plaintext-only client" subsection under
+    "Client API" plus a bullet in "Client behavior notes"; SPEC.md's design
+    section and Verification section both gain an entry.
+
+- **2026-08-18** — **BREAKING (narrow)** — three fail-open `std.debug.assert` guards on
+  caller-supplied sizing became checked errors / a defensive restructure, the same
+  `reset()` shape as the 2026-08-13 entry below: `assert` is `if (!ok) unreachable;`,
+  compiled to nothing in `ReleaseFast`/`ReleaseSmall`, so each was a precondition that
+  held only in the modes nobody ships.
+  - `range.zig`'s `MultipartRanges.writeBody` — this morning's `7dff02d` added
+    `std.debug.assert(r.end < data.len)` ahead of `data[r.start..r.end+1]` as a guard
+    against a caller passing `data`/`ranges` resolved against different `total`s (R2 and
+    R3 are deliberately decoupled — a `ResolvedRange` set can be resolved long before the
+    `data` it is later served against is even chosen). `writeBody` now returns
+    `WriteBodyError!void` (`std.Io.Writer.Error || error{RangeOutOfBounds}`), pre-checking
+    every range against `data.len` **before** writing anything, so a mismatch fails
+    atomically rather than emitting a truncated multipart body. Verified no in-repo caller
+    reaches the old bug: `staticfiles` (the module's only in-repo consumer) never calls
+    `writeBody` — it falls back to a full 200 on multi-range requests — so this was an
+    unsound public API with no live blast radius yet, not a shipped defect.
+  - `bufpool.zig`'s `BufferPool.release` — `std.debug.assert(slab.len == p.slab_size)` was
+    the only guard against a caller returning a wrong-sized slab into the shared idle
+    pool. Restructured instead of erroring: a mismatched `slab` is now freed rather than
+    pooled, so `acquire`'s "always exactly `slab_size`" postcondition holds
+    unconditionally rather than by caller cooperation — no signature change, `release`
+    still never fails. Matters because a bad slab re-entering the pool would surface
+    downstream, at `Client.connectH2c`, which trusts an acquired slab's length without
+    re-checking.
+  - `Client.zig`'s `connectH2c` — `std.debug.assert(bp.slab_size == slab_len)` guarded
+    `slab[0..read_buffer_size]` / `slab[read_buffer_size..]`, a fixed-offset split with no
+    length check of its own. `Options.buffer_pool` and `read_buffer_size`/
+    `write_buffer_size` are two independently caller-supplied config points with no
+    type-level link, so a checked error is the right shape here (not a restructure): the
+    check now runs before any allocation or I/O and returns the new `Error.
+    BufferPoolSizeMismatch`.
+  Swept the rest of `modules/http/` for the same shape (an `assert` immediately guarding
+  an index/slice/cast of caller-supplied data) and found nothing else load-bearing: every
+  other `std.debug.assert` in the module either guards a pure state-machine/protocol
+  invariant with no adjacent unchecked memory op (`Server.zig`'s `bind`/`beginGzip`/
+  `beginStreaming`, `h2.zig`'s role/window-sign/assembly checks, `h2_server.zig`'s
+  `removeJob`, `proxy.zig`'s backend-XOR), or sits ahead of an operation that is
+  independently self-bounded regardless of the assert (`h2_client.zig`'s `readBody` uses
+  `@min(buf.len, src.len)`; `Client.zig`'s pool reap loop guards `reap_n < max_reap_batch`
+  in the loop condition itself; `h2.zig`'s `parseFrame` validates `payload.len` per frame
+  type independently of the `payload.len == h.length` assert). Two are flagged for a
+  follow-up, not fixed here (out of proportion for this pass — both ripple through
+  multiple call sites' signatures/error sets): `h2.zig`'s `FrameHeader.encode`
+  (`std.debug.assert(h.length <= max_allowed_frame_size)` ahead of three `@intCast`s that
+  shift-and-narrow `h.length` into wire bytes — `encodeRawFrame`, the public primitive
+  every frame encoder calls, does not itself bound `payload.len` before handing it to
+  `FrameHeader.length`, so a payload over 16 MiB reaches the narrowing casts unchecked in
+  `ReleaseFast`); and `Server.zig`'s `ResponseWriter.init`
+  (`std.debug.assert(opts.compression == null or opts.gzip_scratch != null)` ahead of
+  `beginGzip`'s `rw.gzip_scratch.?` — the one in-repo caller, `serveOne`, already computes
+  the safe combination before calling `init`, so this is reachable only via direct
+  `ResponseWriter` construction outside `serveStream`, but `init` is `pub` and the two
+  `InitOptions` fields have no type-level link either).
+  `zig build test-http` — 436/436 pass, native, `-Doptimize=ReleaseFast` included (the
+  mode all three old asserts vanished in). Three new tests pin the fixes; each is
+  meaningful in every optimize mode, unlike the assert it replaces, because each now
+  exercises real control flow rather than a safety check.
+- **2026-08-18** — `check-portable` (wasm32-wasi 32-bit probe) fixes, 10 sites across 3
+  files, none behavior-changing on a 64-bit host. `http` is a hub dependency (19 `.any`
+  modules import it — acme, cookies, cors, grpc, health, idempotency, jwt, mcp-http,
+  openapi, ratelimit, requestid, router, security-headers, sessions, staticfiles,
+  tracecontext, validate, webhooksig), so `Server.zig:2696`'s `day_names[day.day % 7]`
+  (`day.day` is `u47`, indexing wants `usize`) alone was blocking the wasm32 compile of
+  all of them. Fixed, plus everything else the wasm32 test-binary compile turned up once
+  that first error stopped hiding the rest:
+  - `Server.zig:2696` — index with `@intCast(day.day % 7)`. `day.day` stays `u47` (a
+    deliberately wide day counter); the `% 7` bounds the *result* to 0..6 before the cast,
+    so the narrowing can never truncate real bits regardless of target width — casting the
+    bounded result, not the wide field, is the safe direction.
+  - `Server.zig:4595`/`:4610`, `h2_server.zig:3218` — `Reader.take()` wants an exact
+    `usize`; the caller had a `?u64` `content_length`. `content_length` itself stays `u64`
+    (RFC 9110 puts no bound on it, and `ContentLengthReader` streams it rather than
+    materializing the whole body) — only these three test call sites, which read a short
+    literal body straight into memory, cast down at the call.
+  - `range.zig:462` (`MultipartRanges.writeBody`, the only production-code site) + 3
+    mirrored test sites — `data[r.start .. r.end + 1]` wants `usize` bounds;
+    `ResolvedRange.start`/`.end` stay `u64` (a representation's byte offsets are not bounded
+    by any one host's address space per RFC 7233). The doc'd invariant (`data.len == total`
+    used to `resolve()` the ranges) is what makes the cast safe — `resolve` clamps every
+    range to `total`, and `data` is an actual in-memory slice, so `r.end` can never exceed
+    `data.len - 1`. `writeBody` also gained a `std.debug.assert(r.end < data.len)` ahead of
+    the cast as a guard against a caller passing mismatched `data`/`ranges`.
+  - `h2_server.zig`: `FrameWatcher.data_bytes` and the `StagedReader`/`awaitAtLeast` plumbing
+    around it narrowed from `atomic.Value(u64)`/`u64` to `atomic.Value(usize)`/`usize`. Both
+    are private test-harness types tallying bytes already sitting in an in-memory
+    `ArrayList`, so `usize` is the *correct* width, not just a target-compatible one; this
+    also sidesteps wasm32-baseline's lack of 64-bit atomic load/RMW support.
+  Verified: `zig build portable-http` no longer reports any `modules/http/src/*` error (the
+  25 that remain are `[wasi-surface]` gaps in `lockfree`/`workerpool`, both fixed by other
+  work, plus `http`'s own `std.Thread.spawn`/`clock_gettime` wasi-surface findings, which a
+  real-threads 32-bit target would not hit). `zig build test-http` — 433/433 pass, native,
+  unchanged. Cascade check: `zig build portable-acme` and `zig build portable-staticfiles`
+  both now fail only on their own `[wasi-surface]` thread-spawn/libc findings — the
+  `day.day`-cascade error is gone from both, confirming the fix clears the shared blocker.
+  Compile-only fixes (provably safe by a bound already in the value — modulo or an
+  in-memory-slice invariant — not independently testable without a >4 GiB buffer this host
+  cannot allocate): the `Server.zig`/`range.zig` `@intCast` sites. Has behavioral coverage
+  from pre-existing tests (the atomic narrowing changes what the existing flow-control
+  tests already assert byte-for-byte): the `h2_server.zig` `usize` narrowing.
+- **2026-08-18** — **BREAKING (narrow) + additive** — three fixes from the same audit report,
+  landed together: this module has the most consumers in the collection (three, two outside
+  the repo), so every change was checked for "does an existing caller passing no new options
+  still get the same bytes on the wire".
+  **(1) `Options.server_name`/`Date` can now be suppressed through `Server`, not only through
+  `serveStream`.** `StreamOptions.server_name` was always `?[]const u8` and `.now` was always
+  `?Now` (null = omit), because `serveStream` is the composable codec layer meant to be driven
+  with no `Server` at all — but `Server.Options.server_name` was a non-optional `[]const u8` and
+  `connMain` always synthesized a non-null `Now`, so a caller going through `Server` (the entry
+  point almost everyone uses) had no way to reach the header-free state the socket-free path
+  always could. `Options.server_name` is now `?[]const u8` (default unchanged: `"zig-libs-http/0.1"`;
+  null = omit `Server`) and `Options.emit_date: bool = true` governs `Date` the same way `false` =
+  omit, matching `StreamOptions.now = null`'s effect without spending the `Now` type on a surface
+  that only ever wants "the server's own clock or nothing". Pinned by three new `serveStream`
+  goldens (each suppression alone, then both together) and two live-loopback `Server` tests, one
+  of which asserts the socket path's suppressed head is byte-identical to the socket-free one —
+  that agreement is the fix. **Source-breaking, narrowly:** any caller constructing `Options` with
+  a string literal or a `[]const u8` value for `server_name` is unaffected (still coerces); a
+  caller that *reads* `options.server_name` back out and treats it as non-optional (e.g. passes it
+  directly where `[]const u8` is expected) stops compiling. No in-workspace consumer does this —
+  verified before landing — and none sets `server_name` at all today.
+  **(2) `Server.bind` no longer discards the underlying `std.Io.net` error.** `BindError` stays the
+  same two-tag shape (`BadAddress`/`ListenFailed`/`Canceled` — no exhaustive `switch` breaks), but
+  the real error each collapsed (`IpAddress.parse`'s `ParseError`, or `IpAddress.listen`'s
+  `ListenError` such as `AddressInUse`/`AddressUnavailable`) now survives in the new
+  `bindErrorName()` accessor (`@errorName`, a static string — same shape `probe.ConnectOutcome`
+  uses for the same reason: `std.Io.net` reports an `anyerror` here, not an errno, so there is no
+  numeric code to carry). Purely additive. Pinned by two new tests: a forced `AddressInUse` (a
+  second listener on an already-bound port, no `SO_REUSEADDR`) asserts the exact tag survives; a
+  forced address-parse failure asserts *a* name survives without pinning which std parse-error tag
+  produced it.
+  **(3) Documentation only, no code change:** `Options.max_body_bytes` defaults to 1 MiB — any route
+  that streams or accepts real uploads must set it to `null` or every body over 1 MiB gets a 413
+  before the handler runs, now stated in README where a new consumer meets the option, not only in
+  SPEC. Its struct-level asymmetry with `h2_server.Options.max_body_bytes` (`null`) is now documented
+  rather than left implicit: `connMain` forwards `Options.max_body_bytes` verbatim into
+  `h2_server.Options` for an `enable_h2c` connection, so a `Server`-based consumer gets the same
+  hardened default on both protocols — the null default only matters for a caller invoking
+  `h2_server.serve`/`.serveStream` directly (BYO-TLS, same permissive-by-default reasoning as
+  `StreamOptions.max_body_bytes`). Both defaults are unchanged; nothing was silently uncapped or
+  capped as part of this. Also documented: a response over `response_buffer_size` (default 4 KiB)
+  switches to chunked framing silently, which has bitten a consumer whose own minimal HTTP client
+  does not decode chunked — it now sets an explicit `Content-Length` on every such reply, and the
+  README says so next to the option instead of only in a SPEC bullet.
+- **2026-08-13** — **BEHAVIOURAL, not source-breaking** — `Client`'s two timeout
+  options now bound blocking I/O. Neither did before: `connectTimeout()` was
+  `_ = c; return .none;` (the real body commented out behind a
+  `TODO(zig-0.16.0)`, because `Io.Threaded` **panics** — "TODO implement
+  netConnectIpPosix with timeout" — on a non-`.none` `ConnectOptions.timeout`),
+  so `connect_timeout_ms` was read by nothing while being advertised and
+  defaulted to 5000; and `total_timeout_ms` had exactly one enforcement site,
+  `checkDeadline` at the top of the *redirect* loop, so nothing checked it
+  inside the dial, the TLS handshake or any read. Measured against a peer that
+  accepts and then says nothing, a request hung indefinitely (>25 s, killed) in
+  Debug, ReleaseSafe and ReleaseFast alike — over TLS and over plain http, so
+  not a handshake quirk — and the same held for a connect the peer never
+  accepted. No option value avoided it.
+  The fix does not wait for std to grow a per-read deadline; it uses the
+  mechanism std already has. Each blocking phase runs on a concurrent task
+  (`runBounded`), and blowing the deadline **cancels** it: `Io.Threaded`
+  implements cancelation by signalling the task's thread until the in-flight
+  syscall returns `EINTR`, so a blocked `readv`/`connect` unwinds with
+  `error.Canceled` instead of never returning. `connect_timeout_ms` now bounds
+  name resolution + `connect` (`ConnectOptions.timeout` stays `.none`
+  forever — that is the field that panics); `total_timeout_ms` bounds a whole
+  `request` and, from the call, an `Upload.finish`. All four scenarios now
+  return `error.Timeout` at 300–301 ms against a 300 ms budget in all three
+  optimize modes, pinned by four tests that each run the call under a hard
+  8 s watchdog so a regression is RED rather than hung, plus a fifth that
+  drives the no-concurrency fallback on an `Io` with `concurrent_limit =
+  .nothing`.
+  Two consequences worth naming. Response **body** reads are still unbounded
+  (the caller drives them), as is an `H2Session` past its dial and *everything*
+  on an `Io` with no unit of concurrency to give — all three are now stated in
+  `Options`, the module doc and the README instead of being implied by a knob
+  that did nothing. And cancelation had to be made visible to the client:
+  `std.Io.Reader`/`Writer` collapse it into `ReadFailed`/`WriteFailed`, which
+  `isStaleConnError` treats as a dead pooled connection worth retrying — the
+  retry would have absorbed the one cancelation the task gets and blocked
+  again, with `Future.cancel` waiting on it forever. `Conn.readFailure` /
+  `writeFailure` recover `error.Canceled` from the socket reader/writer, and
+  the retry site now re-checks the deadline before starting fresh work.
+- **2026-08-13** — *no behaviour change* — two paths that had never been executed are
+  now covered. (1) `proxy.relayFailed`'s **h2** arm (`forwardH2`, `:347`/`:350`/`:351`):
+  the existing 502-instead-of-mutilated-200 test drove the h1 forward path only,
+  so the second relay loop was asserted by shape alone. The new h2c integration
+  test reaches it with a real `http.Server` backend — which cannot overrun the
+  copy-store *byte* budget (it has the same one) but can overrun the *field
+  count*, because the backend's managed `Date`/`Server`/`Content-Length` cost it
+  no table slot yet arrive at the proxy as ordinary headers that do, and the
+  proxy adds `Via` on top. Restoring the old `catch {}` on the h2 arm alone
+  turns it red (`expected 502, found 200`) while the h1 test stays green.
+  (2) `Client`'s `error.EntropyUnavailable` (`dialConn:1099`) is now driven by a
+  fault-injected `Io`. Replacing `try io.randomSecure` with the `io.random` that
+  line rejects reports `expected error.EntropyUnavailable, found error.TlsFailed`.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** — a **failed** `declareTrailers` /
+  `declareTrailer` no longer leaves the trailer half-declared. Both
+  `trailer_decl_len` and `declared_trailers_len` were advanced *before* the
+  `Trailer` advert was re-registered through `putHeader`, and that call can
+  fail on the copy-store budget; neither error arm restored either counter.
+  The consequence was not counter hygiene. `declared_trailers` **is**
+  `setTrailer`'s allow-list, so after a refused declaration `declaredTrailer`
+  answered *true*: the caller's retry short-circuited as "already declared"
+  and never re-advertised the name, yet `setTrailer` accepted it — putting a
+  trailer field on the wire with no `Trailer` header naming it (**RFC 9110
+  §6.6.2**), after a call that reported failure. The stuck counter also
+  committed the response to chunked framing (`end` branches on
+  `declared_trailers_len` alone) and made `setHeader("Content-Length", …)`
+  return `InvalidHeader`, both for a trailer that was never declared. The
+  second counter had its own effect: the refused name stayed in the generated
+  advert text, so it reappeared in — and inflated the byte cost of — every
+  later declaration, which could then fail for a budget it was not spending.
+  Both are now rewound with an `errdefer`, the same shape `setHeader`'s
+  `Trailer` branch already used; the two no longer disagree about what a
+  refused declaration costs. Pinned by two tests (allow-list + framing, and
+  advert poisoning). No error set or signature changed.
+- **2026-08-13** — **BREAKING** `ResponseWriter.reset` returns `ResetError!void` (`error{HeadersSent}`)
+  instead of `void`. Callers must `try` it or handle the error; `rw.reset();`
+  stops compiling. It was made public earlier today guarded only by
+  `std.debug.assert(!rw.sent_head)` — **which is compiled out in ReleaseFast
+  and ReleaseSmall**, i.e. a fail-open precondition on a public API in the
+  modes people deploy. Measured: an A/B probe whose two arms differed only by
+  the `reset()` call put **two complete response heads on one connection** in
+  ReleaseFast (`HTTP/1.1 200 OK … Transfer-Encoding: chunked\r\n\r\nHTTP/1.1
+  200 OK\r\nContent-Length: 2\r\n\r\nbb`), with the first, chunked body never
+  terminated — a response-splitting shape reached by ordinary API misuse, not
+  by hostile input. `reset` clears `ended` and sets `body = .buffering` while
+  leaving `sent_head` true, so the next `end()` calls `writeHead` again. Worse,
+  `setHeader` still returned `HeadersSent` throughout, so a caller checking its
+  return values saw nothing wrong. Debug and ReleaseSafe panicked instead. The
+  precondition is now a returned error, so it holds in every optimize mode, and
+  is pinned by a test that counts status lines on the wire.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** — a header or trailer rejected for
+  byte exhaustion no longer keeps its name's bytes. `putHeader` and
+  `setTrailer` dupe the name and *then* the value into a bump allocator that
+  never rewinds, so a rejected pair permanently cost `name.len` of the copy
+  store: a handler that retried with a shorter value had strictly less room
+  than before it asked. Both now rewind to a mark on failure. This budget is
+  what decides `proxy`'s relay-versus-502, so leaking it changed answers.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** — `declareTrailers` reports a byte-budget
+  exhaustion as `error.HeaderBytesExhausted` rather than flattening it into
+  `error.TooManyTrailers`. `TrailerError` carries both members precisely so the
+  two limits can be told apart, and `setTrailer` already kept them apart; this
+  one call site collapsed them and told a caller that declared ONE trailer that
+  it had declared too many. No error set changed, so no exhaustive `switch`
+  breaks — only the value a caller receives.
+- **2026-08-13** — `Server.header_copy_bytes` (4096) is now **public**, and pinned by value.
+  It was a private `const`, which meant `cookies.max_set_cookie_bytes` could
+  not import it and the documented "same size as `http`'s copy store" coupling
+  was a duplicated literal maintained by a comment in each file. `cookies` now
+  imports it and asserts the relation at comptime. The value itself was
+  unpinned downward: measured, 4096 → **2048 left the whole http + cookies
+  suite green, 451/451, exit 0** — the only test that spends the budget is
+  written as `header_copy_bytes / 4` and so follows the constant wherever it
+  goes. Since `proxy.relayFailed` this number decides whether a proxied
+  response relays or answers 502, so it is now pinned in both directions.
+  Purely an addition.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** (`proxy`) — a backend response header the
+  proxy cannot put on its own response is no longer dropped silently. Both
+  relay loops (h1 and h2) used `catch {}`, so once the writer's copied-header
+  budget or its 32-field table ran out, the client received a response that
+  *looked* complete while missing whatever came after the limit: the
+  `Location` of a redirect, the `WWW-Authenticate` of a 401, the `Set-Cookie`
+  of a login, the `Content-Encoding` of a compressed body (which the client
+  then decodes as plaintext). Neither end could tell. Such a response now
+  answers **502** with the body `Bad Gateway: backend response headers could
+  not be relayed`, carrying `Via` so the failing hop is identifiable; the
+  half-relayed header set is discarded first, so nothing the backend sent
+  rides along on the 502. **What changes for a consumer:** a backend whose
+  response headers exceed this proxy's limits used to yield a mutilated 200
+  and now yields a 502. Everything inside the limits is byte-for-byte
+  unchanged. The injected response-side `Via` is treated the same way (an
+  over-long `Via` chain is a 502, not a silently omitted hop); the *request*
+  side keeps omitting it, since a header the backend never sees does not
+  change what the client believes.
+- **2026-08-13** — **BEHAVIOURAL, not breaking** (`proxy`) — the forced early
+  `ResponseWriter.end()` at the end of both forward paths is gone. It existed
+  so `writeHead` read the relayed header slices before the deferred
+  `res.deinit()` freed the backend head buffer they pointed into; those bytes
+  are copied now. **What changes for a consumer:** the response head reaches
+  the wire when the serving loop ends the response rather than inside the
+  handler, so middleware wrapped *around* the proxy can still touch headers
+  after it returns — which is a gain (`sessions` saves its cookie there,
+  `csrf` issues its token there, and both were silently losing the write on a
+  proxied response), but it is an observable change of ordering. **Two halves
+  of that this entry originally left out.** First, the same window lets a
+  wrapping middleware `setStatus` over the *backend's* status and `setHeader`
+  over a relayed backend header; those writes were previously inert
+  `HeadersSent` no-ops, so a middleware that always sets a header now silently
+  overrides the origin instead of losing to it. Second, the gain is
+  conditional: it holds only while the proxied body fits the response buffer.
+  A larger body trips `beginStreaming` → `writeHead` inside `streamRemaining`,
+  so the head goes out inside the handler exactly as before and the
+  post-proxy middleware write is lost again — on precisely the large
+  responses where it is least likely to be noticed.
+- **2026-08-13** — `ResponseWriter.reset` is now **public**. It discards everything composed so
+  far — status, header table, copied bytes, declared trailers, buffered body —
+  and is legal only while nothing is on the wire. A handler that composes a
+  response and only then discovers it cannot finish it (`proxy` above)
+  otherwise has no way to stop the half-built answer from riding along with
+  the error status that replaces it. Purely an addition.
+- **2026-08-12** — Docs: `setTrailer`'s doc still claimed name and value are stored **without**
+  copying and must stay valid until `end`. They have been copied since the
+  fix below; the doc was describing the defect it repaired.
+- **2026-08-12** — **BREAKING** `Client.Error` gains `error.EntropyUnavailable`. An exhaustive
+  `switch` over it stops compiling until it handles the new case; a `catch |e|
+  switch (e) { ... else => }` is unaffected, and every in-repo consumer
+  (`proxy.statusForBackendError`, `llmclient.mapHttpError`, `h2_upstream`)
+  already uses `else`. It exists because `dialConn` now draws TLS key material
+  with `io.randomSecure` instead of `io.random`. `std.Io.random` is a CSPRNG
+  whose contract permits a silent fallback to a weaker seed
+  (`std/Io.zig:2462`), and the default `Io.Threaded` takes it — seeding from
+  pid + wall clock + an ASLR pointer. This is the one place in the library
+  where that mattered most: the caller hands over `io` because they want
+  **sockets**, and the ClientHello random and key share for every HTTPS
+  request were being drawn from that same capability with no signal at the
+  call site. Now it fails closed instead.
+- **2026-08-12** — **BREAKING** `SetHeaderError` and `TrailerError` gain
+  `error.HeaderBytesExhausted`. An exhaustive `switch` over either set stops
+  compiling until it handles the new case; a `catch |e| switch (e) { ... else
+  => }` is unaffected. It exists because header and trailer name/value bytes
+  are now COPIED into the response writer rather than borrowed from the
+  caller, which buys a byte budget the borrowing version did not have.
+- **2026-08-12** — Header and trailer bytes are copied at `setHeader` / `setTrailer` /
+  `addSetCookie` time. **This fixes a use-after-scope**: `writeHead` runs
+  inside `end()`, which both servers call after the handler returns, so a
+  handler that formatted a value into a stack buffer had those bytes read
+  after its frame was gone. The old contract ("name/value slices must outlive
+  the response") was documented and unmeetable. Callers that worked around it
+  with `threadlocal` buffers, or by forcing an early `end()`, no longer need
+  to. Debug and ReleaseFast passed the defect by luck; only ReleaseSafe
+  exposed it.
+
+- **2026-07-29** — Response **trailers** — the write side, which was previously documented
+  as out of scope. `ResponseWriter.declareTrailers` + `setTrailer` emit a
+  trailer section after the terminating chunk on HTTP/1.1 (RFC 9112
+  §7.1.2) and as a trailing HEADERS frame carrying END_STREAM on HTTP/2
+  (RFC 9113 §8.1 — the last DATA frame therefore does not carry it), from
+  the same handler code. Declaring trailers commits the response to
+  chunked framing, so `Trailer` and `Content-Length` can never coexist,
+  and every framing that cannot carry a trailer section (HTTP/1.0 peer,
+  declared `Content-Length`, HEAD/1xx/204/304) is a typed error at set
+  time rather than silently dropped output. Field policy is **deny-list ∧
+  allow-list**: the RFC 9110 §6.5.1 forbidden set (framing, routing,
+  request modifiers, auth, response control data, payload processing,
+  plus connection-specific fields, `Cookie`/`Set-Cookie` and any `:`
+  pseudo-header) is refused unconditionally, *and* a field must have been
+  advertised in `Trailer` first — unconstrained trailers are a
+  request-smuggling and cache-poisoning vector because intermediaries
+  handle them inconsistently. The h2 **read** gaps closed with it: request
+  trailers now reach the handler through the same `Request.trailer`
+  surface as h1, and `h2_client.Response.trailers`/`.trailer(name)`
+  surfaces response trailers (a trailer block containing pseudo-headers is
+  dropped whole, §8.1). Anchored against **live curl 8.18 / nghttp2 1.68**
+  on both protocols (`src/curl_interop.zig`), not only against our own
+  client.
+- **2026-07-19** — Security audit: hardened against HTTP request-smuggling (part of the
+  collection-wide CRIT/HIGH audit; the root changelog records no further
+  detail than this).

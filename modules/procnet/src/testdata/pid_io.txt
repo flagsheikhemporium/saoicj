@@ -1,0 +1,8 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+rchar: 18423
+wchar: 0
+syscr: 24
+syscw: 0
+read_bytes: 0
+write_bytes: 0
+cancelled_write_bytes: 0

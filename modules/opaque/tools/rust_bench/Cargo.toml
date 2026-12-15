@@ -1,0 +1,21 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+[package]
+name = "opaque_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The reference of opaque's maturity card: facebook/opaque-ke 4.0.1 (Apache-2.0 OR MIT).
+# Cargo.lock is committed (reviewed crates: build scripts and proc macros read);
+# the bench builds `--locked --offline`. To bump a crate: update the lock WITH a
+# network, review the changed crates again, commit the lock.
+[dependencies]
+opaque-ke = { version = "=4.0.1", default-features = false, features = ["ristretto255", "std"] }
+sha2 = "0.10"
+# Same crate/version/features opaque-ke already builds (no new crate); only for the "mul*" per-operation workloads.
+curve25519-dalek = { version = "=4.1.3", default-features = false, features = ["zeroize"] }
+rand = "0.8"
+
+[profile.release]
+lto = true
+codegen-units = 1

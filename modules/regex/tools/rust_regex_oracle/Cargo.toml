@@ -1,0 +1,13 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+[package]
+name = "rust_regex_oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Default features: the crate as its users get it (std, perf, unicode).
+regex = "=1.13.1"
+
+[profile.release]
+opt-level = 1

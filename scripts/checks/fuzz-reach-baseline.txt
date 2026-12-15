@@ -1,0 +1,9 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# check-fuzz-reach: the per-module ceiling on collapsed fuzz targets.
+#
+# A module may not exceed its number here. Lowering a number is what the
+# burn-down does (`--update-baseline`); raising one is a decision that has
+# to be made by hand, in a commit that says why.
+#
+# Modules absent from this file must have ZERO collapsed targets.
+

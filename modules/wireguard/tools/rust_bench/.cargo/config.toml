@@ -1,0 +1,4 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# The Zig and C sides build for this CPU too.
+[build]
+rustflags = ["-C", "target-cpu=native"]

@@ -1,0 +1,135 @@
+# sealedbox — changelog
+
+Newest first. See the root [`CHANGELOG.md`](../../CHANGELOG.md) for which
+release tag each entry shipped in, and `CONVENTIONS.md` §8 for the policy.
+
+## Unreleased
+
+- **2026-12-08** — **NO CONSUMER-VISIBLE CHANGE:** bench tooling: `bench-sealedbox -- --vs=rust` measures against RustCrypto `crypto_box` 0.9.1 (`tools/rust_bench`, offline build). Ours/Rust 0.27–0.41 (SPEC § Performance). Tool only.
+- **2026-12-08** — **NO CONSUMER-VISIBLE CHANGE:** bench tooling: `bench-sealedbox -- --vs=go` measures against Go's `x/crypto` `nacl/box` `SealAnonymous`/`OpenAnonymous` (`tools/go_bench`). Ours/Go 0.22–0.32; libsodium (0.49–0.72×) is the fastest measured, so the card's `fastest` is filled in. Tool only.
+- **2026-12-05** — **NO CONSUMER-VISIBLE CHANGE:** performance re-measured against libsodium 1.0.18 (7 runs): seal 0.50/0.60x, open 0.64/0.72x at 64 B / 64 KiB, every row below 1x; the card's Performance line and the "fuse Poly1305" backlog item are retired. No code change.
+- **2026-11-23** — **NO CONSUMER-VISIBLE CHANGE:** the hand-written dead-stack probe (`src/stackprobe_test.zig`) also applies the residue rule (`testkit.stackprobe.residueOf`) to its snapshots: a non-zero byte below a measured call's burn now fails it, whatever secret the needle model names or misses. Clean. Test only.
+- **2026-11-21** — **Dependency change; no behaviour change:** the module's own `src/poly1305.zig` (4-way, 26-bit limbs) is gone; `xsalsa20poly1305.zig` uses `chachapoly`'s lane-parallel Poly1305 (same output, API-identical to std's), which is now a dependency. The 330-line duplicate is about 9.5 KB less in a consumer's binary. Poly1305's own tests live in `chachapoly`.
+- **2026-11-08** — **NO CONSUMER-VISIBLE CHANGE:** the secret key's base64 encode/decode (`encodeSecretKeyBase64`, `parseSecretKeyBase64`) runs on `b64ct.standard` (new dependency) instead of a private table-free copy (`ctB64Char`/`ctB64Index`); same 44-char strict format and error mapping. The constant-time hex helpers stay here.
+- **2026-11-02** — **NO CONSUMER-VISIBLE CHANGE:** `seal` runs under the module's dead-stack burn like `open`, which wipes about 2.1 KiB of its frames that were left behind. The probe now covers `seal` with its ephemeral key, X25519 output and box key as needles (none was found, with or without the burn), and a 4 KiB message.
+- **2026-10-30** — **NO CONSUMER-VISIBLE CHANGE (fix only):** no-panic sweep + blind review (§ GP). `sealedLen(maxInt(usize))` overflowed; it saturates (`sealAlloc` then reports `OutOfMemory`). Tests: `src/sweep_test.zig`.
+
+
+- **2026-10-18** — Zig 0.17 codegen: LLVM 22 lowers a byte-array <-> wider-lane vector `@bitCast` byte by byte; the keystream XOR (`[4n]u8` <-> `@Vector(n, u32)`) now goes through `@Vector(n, u8)` and a vector -> vector `@bitCast` (one vector move, same little-endian-logical meaning on every target). Spelling only: no new branch or index, no API change.
+- **2026-10-18** — Ported to Zig 0.17.0. `xsalsa20poly1305.zig`: removed the big-endian `@byteSwap` of the keystream (0.17 array<->vector `@bitCast` is little-endian on every target, so the swap would have been a double swap on BE; LE behaviour unchanged). Test `msgs` made `comptime`.
+- **2026-10-09** — docs: Performance re-measured after the ct25519 switch (worst of 3 runs: seal 0.86/0.93x, open 1.11/1.13x libsodium).
+- **2026-10-09** — **NO API CHANGE, faster:** X25519 now comes from the sibling `ct25519`
+  (comb base-point multiplication for the ephemeral key and `publicFromSecret`/
+  `keyPairFromSecretKey`, MULX/ADX ladder for the shared secret on x86-64) instead of
+  std's ladder; byte-exact output (PyNaCl KATs, libsodium differential in the bench).
+  seal 64 B ~1.29x → ~0.75x libsodium. New dependency: `ct25519`.
+- **2026-10-09** — **BREAKING:** dead-stack sweep (`CONVENTIONS.md` §2.1.1). `open` and `openAlloc`
+  take the keypair by pointer (`kp: *const KeyPair`); `publicFromSecret` takes `sk: *const [32]u8`;
+  `keyPairFromSecretKey(out: *KeyPair, sk: *const [32]u8) !void` writes into `out` (zeroed on error)
+  instead of returning the pair. `open`, `publicFromSecret` and `keyPairFromSecretKey` run under an
+  8 KiB burn (`src/burn.zig`; `open` is per message). `stackprobe2_test.zig` probes them.
+  Migrated in-repo: tests, example, `tools/bench.zig`, `tools/driver.zig`, README.
+- **2026-10-08** — **BREAKING + FIX (secret in the caller's frame):** the dead-stack probe (`src/stackprobe_test.zig`) moved to the direct-region
+  engine (p256's, 2026-10-08): the call runs under a `PAD`-deep shim, the region is painted and read
+  through a pointer, callee-saved registers are scrubbed first. The old "claim an uninitialised
+  buffer" engine could not see the top ~250–450 B of the call — the caller's and the wrappers'
+  frames. It found the key in the
+  caller's frame after `encodeSecretKeyHex` (by-value argument). `encodeSecretKeyHex(out:
+  *[hex_sk_len]u8, sk: *const [secret_length]u8) void`, like `encodeSecretKeyBase64`; the codec
+  stack is burned after it. 0 residues after.
+- **2026-10-08** — **FIX (secrets on the dead stack):** the dead-stack burn's buffer is now
+  16-aligned instead of the vector type's natural 32. At 32 the burn's frame was realigned, and
+  the up to 56 bytes between its saved frame pointer and the buffer — the top of the frame the
+  burned body had used — stayed unzeroed (found by `threshold_ecdsa`'s stack probe: half of a
+  secret survived there). No API change.
+- **2026-10-08** — **NO CONSUMER-VISIBLE CHANGE (speed):** the dead-stack burn zeroes with
+  volatile 32-byte vector stores instead of `std.crypto.secureZero` (a volatile byte memset,
+  ~3 B/ns without libc): ~30× faster per KiB burned. Same size, same depth; the ReleaseFast stack
+  probe still reads 0.
+- **2026-10-08** — **FIX (targets with ≥ 1024-bit vectors only):** the 2026-10-07
+  XSalsa20 batch width came straight from `std.simd.suggestVectorLength(u32)`; at 32+
+  lanes (Hexagon HVX, RISC-V zvl1024b+) the keystream was never applied to messages
+  of ≥ 2 KiB, so `seal` produced plaintext. Width now capped at 16, with a test of
+  every width against std on every host (review R1, SPEC.md *Design & invariants*). x86, ARM and
+  the other targets were not affected; no tagged release contained the bug.
+- **2026-10-07** — **NO CONSUMER-VISIBLE CHANGE (same bytes, faster):** `seal`/`open`
+  no longer call `std.crypto.nacl.SealedBox`; they compose std's X25519 and BLAKE2b
+  with the module's own XSalsa20-Poly1305 (new `src/xsalsa20poly1305.zig`,
+  `src/poly1305.zig`): Salsa20 eight blocks at a time (AVX2; the target's u32 vector
+  width elsewhere), Poly1305 as four interleaved Horner chains. Against libsodium
+  1.0.18 on 64 KiB: seal 2.31x → 1.21x, open 2.39x → 1.14x; 64 B unchanged
+  (X25519). Output byte-identical: differential tests against std (every length and
+  counter edge), the PyNaCl KATs, `tools/diff_pynacl.py` 6000/6000, fuzz 2 x 200,000.
+  On a failed `open`, `out` is now left untouched (std wrote to it). Two new ctgrind
+  rows, `seal` 0 and `open` 1 (accept/reject); the four codec rows re-pinned for the
+  `root.zig` source digest only. `SealedBox` (the std re-export) is unchanged.
+- **2026-09-16** — **BREAKING:** the secret-key text codecs that measured a
+  leak write into caller buffers (audit A1 L8, a measured defect on a module
+  with no consumer — the QUESTIONS-ROUND-2 Q3 rule).
+  `encodeSecretKeyBase64(out: *[44]u8, sk: *const [32]u8) void`,
+  `parseSecretKeyBase64(out: *[32]u8, text) !void` and
+  `parseSecretKeyHex(out: *[32]u8, text) !void`; a parser zeroes `out` on any
+  error. Measured at ReleaseFast with every result wiped the moment it was
+  available: the value-in/value-out encoder left the raw key on the dead stack
+  twice per call and the base64 text once (one key copy was the caller's
+  argument copy), and the parsers left the decoded key once and three times per
+  call in the module's full test binary — not in a filtered or a stand-alone
+  one, because it depended on inlining. So the pattern `wipe` documents erased
+  none of it. Writing through the pointer is what removed it; each codec also
+  runs `noinline` and is followed by a 1 KiB stack burn, as guards — removing
+  either left the probe at zero in the measured binary. `encodeSecretKeyHex` and
+  `keyPairFromSecretKey` measured clean and are unchanged.
+  `stackprobe_test.zig` gains a test asserting that every secret-key codec
+  leaves neither the text nor the key behind.
+
+
+
+- **2026-09-10** — A1 fix campaign, audit findings H1/M2/L2/L5/L6/L7 (0 consumers in the repo, `DECISIONS.md` P1/P4). ⏸ Root-cause note: every edit below that touches `src/root.zig` (L2, L6) invalidates the `scripts/checks/ctgrind-expected.tsv` source-digest pin for this module (the digest is a hash over `root.zig` alone, since `src_digest` only hashes files that are both named by `PATTERN` and present in `src/`) and is **deferred for `--update-digests` re-pin at the end of the campaign**; the test-only and doc-only changes (H1, M2, L5, L3, L7, M5) touch `kat_test.zig`/`example/`/`SPEC.md` and do NOT move that digest.
+  - **H1 (HIGH):** the AEAD tag check this module relies on (`std.crypto.timing_safe.eql` in std) had no test distinguishing a full 16-byte comparison from a weakened prefix comparison — measured 2026-09-09, every truncation from 1 to 15 bytes survived the suite (20/20 forgeries accepted under a 1-byte check). `kat_test.zig` gains a deterministic ladder test (N = 1/2/4/8): a tag built to match a real one in its first N bytes and provably differ at byte N is asserted to still be rejected. **NO CONSUMER-VISIBLE CHANGE** (test-only); does not touch `root.zig`.
+  - **M2 (MEDIUM), second half:** `seal` had no fuzz harness at all (the first half — `fuzzOpen` drawing a zero length via a ranged `Smith` call — was already fixed 2026-09-07, before this audit's finding was written down). `kat_test.zig` gains `fuzzSeal`, fuzzing plaintext content/length through `seal` -> `open` round-trip. **NO CONSUMER-VISIBLE CHANGE**; does not touch `root.zig`.
+  - **L2 (LOW): BEHAVIOURAL, not breaking.** `seal`/`open` return named `SealError`/`OpenError` instead of an inferred error union. Same members as before (verified: suite unchanged, 22 -> 26 tests, all green in Debug/ReleaseSafe/ReleaseFast); a caller doing an exhaustive `switch` now sees all four `open` errors instead of the two the old doc-comment named. Touches `root.zig`.
+  - **L5 (LOW):** small-order/non-canonical X25519 points (libsodium's own blacklist) were checked against libsodium during the audit (0/13 divergences) but had no committed test. `kat_test.zig` gains two tests pinning `IdentityElement` rejection for six of them, on both `seal` (degenerate recipient key) and `open` (degenerate ephemeral-key prefix). **NO CONSUMER-VISIBLE CHANGE**; does not touch `root.zig`.
+  - **L6 (LOW):** `open`'s doc comment now states that `out`'s contents are unspecified on any error (std's failure-path `@memset(m, undefined)` is a no-op in ReleaseFast). Doc-only, touches `root.zig`.
+  - **L7 (LOW):** `SPEC.md` documents that `openAlloc` allocates its output buffer before the tag is verified (bounded 1x amplification, freed via `errdefer`, not a finding on its own).
+  - **M5:** `SPEC.md` gains a measured Performance section (seal/open vs libsodium at 32B/1kB/64kB) replacing a stale citation from a different module's measurement. Doc-only.
+  - **L3:** a stale example comment describing `seal`'s buffer-size check as `std.debug.assert` (the code moved to a real error on 2026-08-23, the comment didn't) is corrected.
+
+
+- **2026-09-09** — **BEHAVIOURAL, not breaking: the four SECRET-key text codecs are now constant-time.** `encodeSecretKeyBase64`, `parseSecretKeyBase64`, `encodeSecretKeyHex` and `parseSecretKeyHex` no longer route key material through `std.base64` / `std.fmt`, which are table-driven. ⛔⛔ Measured before the change (`scripts/checks/ctgrind.sh sealedbox`): **8 / 7 / 43 / 47** memcheck contexts, 95 of them on a LOAD, and the disassembly showed `movzbl 0x…(%rax),%eax` over a secret character (std's 256-byte `char_to_index`) and `movzbl 0x…(%r8),%esi` over a secret 6-bit group (std's 64-byte alphabet) — **secret-indexed table lookups, the cache-timing class of T-table AES**. After: **encoders exact 0, parsers exact 1**, and the 1 is `if (invalid != 0)`, the accept/reject the parser returns anyway (a 0 there would be the wrong pin — the decode loops contribute 0, so there is no early exit revealing WHICH character was bad). ⭐⭐ The `out_sha` pins did not move by a single bit: the branch changed, the result did not. Behaviour a caller can observe is unchanged except that the base64 parser now also rejects a **non-canonical final group** (the last 6-bit value's spare 2 bits must be zero, RFC 4648 §3.5) — `std`'s decoder rejected that too, so this is preserved, not new. ⚠ **The public-key codecs still use `std`, deliberately:** their input discloses nothing, so a table lookup there is not a leak and hand-rolling them would be a worse trade. ⚠ The claim is held by optimisation barriers (`blackBox`, the montint `b199192` idiom), not by how the code reads — with the barrier on the *input* instead of the result mask, LLVM still turned `ctEq(c,'+') & 62` into a `test`/`je`; **deleting `blackBox` as dead weight silently reverts the property** and no value test can see it. SPEC.md gains a "Constant-time scope" statement and names the anchor. Value equivalence is proved exhaustively (all 64 indices, all 256 characters through both parsers, all 16 nibbles, and 512 random keys cross-checked against the std-backed public-key codecs in the same binary); ⭐ a KAT caught a real bug in the first draft, where a mask was sixteen bits wide instead of one.
+
+
+- **2026-09-07** — `fuzzOpen` had only ever opened a zero-length ciphertext. It drew the
+  length FIRST with `smith.valueRangeAtMost(u16, 0, 256)` and read the bytes into
+  `sealed_buf[0..sealed_len]` afterwards; a ranged `Smith` draw reads eight octets as a
+  little-endian `u64` and returns the range MINIMUM unless that whole word lands inside the
+  range, so `sealed_len` was 0 and the `bytes` call that followed copied nothing. `open`
+  refused on its `sealed.len < overhead` line, and no other line of the module ever ran from
+  the fuzzer. Now one `smith.slice(&sealed_buf)` call, plus an eight-ciphertext corpus (the
+  module's own KAT sealed box, three one-bit mutants of it in the ephemeral key / tag /
+  message, `overhead` and `overhead - 1` octets of zeros, a full buffer, and the empty input)
+  and a corpus guard. Measured: **0 of 8 seeds non-empty, 0 boxes opened and 0 plaintext
+  octets before; 7 of 8 non-empty, 1 opened and 46 plaintext octets after.** The file comment
+  argued that random input already reaches the authentication-failure path — true, but it
+  reaches only that path: nothing random opens, so `open`'s success branch was unreachable
+  from this target by construction.
+- **2026-08-23** — **Behavioural:** `seal` returns `error.InvalidBufferSize`
+  for an `out` buffer that is not exactly `msg.len + overhead`, where it
+  previously used `std.debug.assert`. An assert is compiled out in
+  ReleaseFast, so a caller who miscomputed the size got memory corruption in
+  the build that matters most and a clean panic only in Debug. `open`, five
+  lines below, had always returned an error for the same class of mistake.
+  Found by writing this module's first example.
+
+- **2026-08-14** — Test-only: `kat_test.zig` gained a `testing.fuzz` harness on
+  `open` (arbitrary-length, arbitrary-content ciphertext against the fixed KAT
+  keypair) — `zig build check-fuzz` no longer names this module. No panic/OOB
+  found; **neither breaking nor behavioural**.
+- **2026-07-18** — Security audit: no findings. Modeled on libsodium `crypto_box_seal` /
+  Go `nacl/box` (design reference, not a test anchor).
+- **2026-07-07** — New module: NaCl `crypto_box_seal` — anonymous-sender X25519
+  public-key encryption (thin over `std.crypto`) + base64/hex key serialization.
+
+
+---
+
+📡 Signals: [free trading signals — daily picks](https://194-242-56-10.sslip.io/m/gh)

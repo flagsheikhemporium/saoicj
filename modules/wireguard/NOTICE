@@ -1,0 +1,90 @@
+wireguard — provenance note
+===========================
+
+A record only. Nothing in this file imposes a redistribution condition beyond
+zig-libs' own MIT license (see the repository `LICENSE`). Moved here from the
+root `NOTICE` §2 on 2026-08-14, unchanged in substance.
+
+Kernel UAPI (clean-room)
+------------------------
+
+Original pure-Zig reimplementation of the WireGuard netlink protocol from the
+documented UAPI headers (`uapi/wireguard.h`; **GPL-2.0 WITH
+Linux-syscall-note**). No GPL header source is copied — only the
+uncopyrightable ABI facts they document are used (command/attribute/flag
+constants, struct layouts).
+
+The operative mechanism is the Linux-syscall-note exception itself: it
+explicitly states that using these headers to make syscalls / interface with
+the kernel does not bring the resulting work under the GPL, for userspace of
+ANY license — which is why this module is cleanly MIT despite citing GPL-2.0
+headers.
+
+The generic-netlink transport (`genlmsghdr` + `nlctrl` family resolve) this
+module sits on is the `genetlink` module — see its own provenance note.
+
+Design references
+-----------------
+
+wgctrl-go (`golang.zx2c4.com/wireguard/wgctrl`, **MIT**) and the `wg` tool's
+protocol usage (message-splitting/continuation behavior) —
+behavior/attribute-shape only, no source consulted or copied.
+
+boringtun 0.7.1 (`noise::Tunn`, **BSD-3-Clause**, (c) 2019 Cloudflare, Inc.): read
+for the sans-IO shape of `src/tunnel.zig` (encapsulate/decapsulate/update, one
+output per call). No code ported. Timed by `tools/rust_bench`.
+
+Ported
+------
+
+`src/tunnel.zig`: the timer and key-rotation rules, as deadlines instead of timer
+objects, are ported from wireguard-go at b3bc704ef0ee (`device/timers.go`,
+`device/send.go`, `device/receive.go`, `device/noise-protocol.go`
+`BeginSymmetricSession`, `ReceivedWithKeypair`). `tools/go_bench/main.go`'s per-packet
+work is modelled on the same files. `src/uapi.zig` was read against its
+`device/uapi.go` (frames only).
+
+Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Black-box test oracles
+----------------------
+
+The real `wg`(8) binary (wireguard-tools, **GPL-2.0**) and the real kernel
+`wireguard.ko` module were run ONLY as black-box test oracles under `strace`
+inside a throwaway network namespace, their request/reply bytes frozen and
+diffed against this module's own codec — no `wg`/kernel source consulted,
+studied or ported (`kernel_goldens.zig`).
+
+Reserved Noise_IKpsk2 handshake
+-------------------------------
+
+The same module's `noise.zig`/`handshake.zig` (currently a compiling scaffold,
+no crypto implemented — see those files' own doc-comments) reserve the
+Noise_IKpsk2 cryptographic handshake: clean-room from the WireGuard protocol
+whitepaper (J. A. Donenfeld, "WireGuard: Next Generation Kernel Network
+Tunnel", NDSS 2017, wireguard.com/papers/wireguard.pdf, and
+wireguard.com/protocol/) and the Noise Protocol Framework spec
+(noiseprotocol.org, pattern IKpsk2).
+
+Design reference: wireguard-go (`golang.zx2c4.com/wireguard`, **MIT**) and the
+Linux kernel WireGuard implementation (**GPL-2.0**) — message layout /
+handshake step order only (the standardized wire protocol, not copyrightable
+expression); no source consulted or copied.

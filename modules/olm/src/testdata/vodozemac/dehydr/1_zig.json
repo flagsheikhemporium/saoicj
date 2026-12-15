@@ -1,0 +1,45 @@
+{
+  "bob": {
+    "curve25519": "ymQbEh748EQK0ofJPLE0IJOg+gCoPbdgFpNkP6F1HT0",
+    "ed25519": "p4r3VMBF+iUu6p80iRc6XsaueH5UlKfSnu+yI/SG87Y",
+    "otks": [
+      "UG0orMGfR3DQP/GiXZyqh8mEkqEcWnGXHRKhVCSDclM",
+      "VHve02Bs6a9z8ZbNGRzEVtrojOSYhcMg+4E6GuK0aHs",
+      "o9F8EFu7oh0v6NOkWsAHixxvJDgW8ALrmWmVO3+5EwI"
+    ],
+    "fallback": "K/NdFHSBQJ2cXIfe6+vw2vKqsohfXB/QL70BSv29tg0"
+  },
+  "dehydrated": {
+    "key": "PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw",
+    "ciphertext": "5TivwViHCHLCoG7LHZPhHFgg106QsJtS5oiTyXuvzRtq8uLnYRGyDDqtNzVjD/UFxUtRwIhiXrsjHaznzVEYBeZSrMSLItQuaVHLY4x0V+H814gy/aPi086aaF2WdcJCmCQd0SUfj4BhQqzXAiITSchcVM4HnrCNbgwzIFOU7HZjP8B2iVLeVfv9Q/0jgJaUeQfClpmzPSYRp5YTsOEH6OObTqw76lGIoWAkVI6leCafG0AiA7FpXarNbjEzVXoCvtiCMr46kTn5hfTL2Qqj+zsnZoxOx9Zv9Q",
+    "nonce": "9ldo5TkI2XY7Irld"
+  },
+  "alice": {
+    "curve25519": "x6VdkxSPhs6AZPhVMQ6a0I/q+4TxTi1MiX5pfRIlByc",
+    "ed25519": "gEUqZ7HdkuJfZbOyrnALAdPwwriBWVsoIiz71j3EsjM"
+  },
+  "session_id": "8+0zbO85RCM2Ui84n4IfbEhT8Ztg7boxB3t8n86NfGw",
+  "key": "otk",
+  "msgs": [
+    {
+      "type": 0,
+      "body": "AwogVHve02Bs6a9z8ZbNGRzEVtrojOSYhcMg+4E6GuK0aHsSIEH1i+bkIJJ4yz4V4a9TQlspJPNqS5hX+ujZeKdIiP9SGiDHpV2TFI+GzoBk+FUxDprQj+r7hPFOLUyJfml9EiUHJyJfAwog2aTXCn0UTJpZdjz1ZZRmwpEIQ//+buv3Q7shIEM07iwQACIwcvAKQxn3vLFJWUSXXFeariHL5ouobXU/lafJgdj2gzakYaDjiOMX78cmeCUNkiP+5cSs9hWlUmM",
+      "pt": "alpha: zig to the dehydrated zig device"
+    },
+    {
+      "type": 0,
+      "body": "AwogVHve02Bs6a9z8ZbNGRzEVtrojOSYhcMg+4E6GuK0aHsSIEH1i+bkIJJ4yz4V4a9TQlspJPNqS5hX+ujZeKdIiP9SGiDHpV2TFI+GzoBk+FUxDprQj+r7hPFOLUyJfml9EiUHJyI/Awog2aTXCn0UTJpZdjz1ZZRmwpEIQ//+buv3Q7shIEM07iwQASIQQPG7tj6tThYOa7R0HQEQF+jNo2TkTYg0",
+      "pt": "beta"
+    },
+    {
+      "type": 0,
+      "body": "AwogVHve02Bs6a9z8ZbNGRzEVtrojOSYhcMg+4E6GuK0aHsSIEH1i+bkIJJ4yz4V4a9TQlspJPNqS5hX+ujZeKdIiP9SGiDHpV2TFI+GzoBk+FUxDprQj+r7hPFOLUyJfml9EiUHJyI/Awog2aTXCn0UTJpZdjz1ZZRmwpEIQ//+buv3Q7shIEM07iwQAiIQbRJxOrMscjpniXim1QruqtMcggRUNF8J",
+      "pt": "gamma"
+    }
+  ],
+  "order": [
+    2,
+    0,
+    1
+  ]
+}
